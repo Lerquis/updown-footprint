@@ -223,7 +223,7 @@ const http = createServer((req, res) => {
         futures: futures ? futures.health() : { enabled: false },
         eth: ethSpot ? { spot: ethSpot.health(), futures: ethFutures ? ethFutures.health() : { enabled: false } } : { enabled: false },
         latency: { region: config.region, authReady: latencyMonitor.authReady, reconnects: latencyMonitor.reconnects, last: latencyMonitor.history.at(-1) ?? null },
-        memory: memoryReport(),
+        resources: memoryReport(),
       }),
     );
     return;
