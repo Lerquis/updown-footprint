@@ -343,7 +343,7 @@ export async function createPredictVenue(d: PredictVenueDeps) {
         const timeout = new Promise<"timeout">((r) => setTimeout(() => r("timeout"), bk.shutdownTimeoutMs));
         const r = await Promise.race([dbBackup.run(), timeout]);
         if (r === "timeout") console.error(`[${tag("backup")}] final sin terminar tras ${bk.shutdownTimeoutMs / 1000}s`);
-        else console.log(`[${tag("backup")}] final ok: ${r.key} (${r.markets} markets)`);
+        else console.log(`[${tag("backup")}] final ok (${r.kind}): ${r.key}`);
       } catch (e) {
         console.error(`[${tag("backup")}] final fallo: ${e instanceof Error ? e.message : e}`);
       }

@@ -217,9 +217,11 @@ export const config = {
     prefix: `${prefixBase}${DB_GENERATION}/`,
     /** carpeta del archivo final de la base anterior (p. ej. updown/archive/) */
     archivePrefix: `${prefixBase}archive/`,
-    /** cada hora: si el volumen se pierde, como mucho se pierde 1 h (ADR 0013) */
+    /** cada hora: si el volumen se pierde, como mucho se pierde 1 h (ADR 0013). Incremental salvo que toque completo (ADR 0021) */
     intervalMs: num(process.env.BACKUP_INTERVAL_H, 1) * 3600_000,
-    /** todas las copias de las ultimas 48 h; las anteriores, una por dia */
+    /** un backup completo al dia; entre medias, solo incrementales (el egreso por hora no crece con la base) */
+    fullIntervalMs: num(process.env.BACKUP_FULL_H, 24) * 3600_000,
+    /** completos (y sus incrementales) de las ultimas 48 h; siempre al menos los 2 mas recientes. Nada mas antiguo */
     keepHours: num(process.env.BACKUP_KEEP_H, 48),
     /** tiempo maximo del backup final al apagar (railway.json drainingSeconds debe ser mayor) */
     shutdownTimeoutMs: num(process.env.BACKUP_SHUTDOWN_TIMEOUT_S, 150) * 1000,

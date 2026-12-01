@@ -213,7 +213,10 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
               enabled: bk.enabled,
               prefix: bk.prefix,
               intervalH: bk.intervalMs / 3600_000,
+              fullH: bk.fullIntervalMs / 3600_000,
               keepH: bk.keepHours,
+              next: dbBackup.nextKind(),
+              chain: dbBackup.state()?.full ?? null,
               last: dbBackup.lastBackup() ? new Date(dbBackup.lastBackup()).toISOString() : null,
               running: dbBackup.running,
               lastError: dbBackup.lastError,
@@ -750,7 +753,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
         const timeout = new Promise<"timeout">((r) => setTimeout(() => r("timeout"), bk.shutdownTimeoutMs));
         const r = await Promise.race([dbBackup.run(), timeout]);
         if (r === "timeout") console.error(`[${tag("backup")}] final sin terminar tras ${bk.shutdownTimeoutMs / 1000}s`);
-        else console.log(`[${tag("backup")}] final ok: ${r.key} (${r.markets} markets)`);
+        else console.log(`[${tag("backup")}] final ok (${r.kind}): ${r.key}`);
       } catch (e) {
         console.error(`[${tag("backup")}] final fallo: ${e instanceof Error ? e.message : e}`);
       }

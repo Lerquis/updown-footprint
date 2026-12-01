@@ -1,6 +1,6 @@
 # 0013 — Backups cada hora, al apagar y con puntero que no retrocede
 
-- **Estado**: aceptada · 2026-11-27 · Amplía [0009](0009-railway-volumen-y-backups-r2.md)
+- **Estado**: aceptada · 2026-11-27 · Amplía [0009](0009-railway-volumen-y-backups-r2.md) · frecuencia y retención modificadas por [0021](0021-backups-incrementales.md) (completo diario + incrementales horarios)
 
 ## Contexto
 El 27 nov (deploy del commit de latencia) el servidor de Railway arrancó con `/data` vacío, aunque el volumen está montado en `/data`. Se perdieron ~22 h de markets v2 (del 26 nov 03:06 al 27 nov ~01:00 UTC), por tres motivos:

@@ -7,6 +7,7 @@ import { config } from "./config.js";
 import { ChainlinkClient } from "./polymarket/chainlinkClient.js";
 import { ChainlinkTwapClient } from "./polymarket/chainlinkTwapClient.js";
 import { LatencyMonitor } from "./polymarket/latency.js";
+import { memoryReport } from "./memory.js";
 import { compareMarkets, compareTotals } from "./polymarket/compare.js";
 import { createSource, sourceLabel, splitSource, type AssetMarket, type RefFeed, type Source } from "./source.js";
 // [PREDICT desactivado] import { PredictMarketApi } from "./predict/api.js";
@@ -222,6 +223,7 @@ const http = createServer((req, res) => {
         futures: futures ? futures.health() : { enabled: false },
         eth: ethSpot ? { spot: ethSpot.health(), futures: ethFutures ? ethFutures.health() : { enabled: false } } : { enabled: false },
         latency: { region: config.region, authReady: latencyMonitor.authReady, reconnects: latencyMonitor.reconnects, last: latencyMonitor.history.at(-1) ?? null },
+        memory: memoryReport(),
       }),
     );
     return;
