@@ -8,6 +8,7 @@ import { ChainlinkClient } from "./polymarket/chainlinkClient.js";
 import { ChainlinkTwapClient } from "./polymarket/chainlinkTwapClient.js";
 import { LatencyMonitor } from "./polymarket/latency.js";
 import { memoryReport } from "./memory.js";
+import { perf } from "./perf.js";
 import { compareMarkets, compareTotals } from "./polymarket/compare.js";
 import { createSource, sourceLabel, splitSource, type AssetMarket, type RefFeed, type Source } from "./source.js";
 // [PREDICT desactivado] import { PredictMarketApi } from "./predict/api.js";
@@ -210,7 +211,10 @@ function compare(asset: MarketAsset, limit: number): CompareResponse {
 }
 
 // ── HTTP ──
-const http = createServer((req, res) => {
+// cada peticion se mide: si su parte sincrona bloquea el hilo (snapshots grandes, consultas SQLite), sale en /health -> perf.slow
+const http = createServer((req, res) => perf.timed(`http ${(req.url ?? "/").split("?")[0]}`, () => handleHttp(req, res)));
+
+function handleHttp(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse): void {
   const url = new URL(req.url ?? "/", "http://localhost");
   const cors = { "access-control-allow-origin": config.allowedOrigin || "*" };
   if (url.pathname === "/health") {
@@ -224,6 +228,7 @@ const http = createServer((req, res) => {
         eth: ethSpot ? { spot: ethSpot.health(), futures: ethFutures ? ethFutures.health() : { enabled: false } } : { enabled: false },
         latency: { region: config.region, authReady: latencyMonitor.authReady, reconnects: latencyMonitor.reconnects, last: latencyMonitor.history.at(-1) ?? null },
         resources: memoryReport(),
+        perf: perf.report(),
       }),
     );
     return;
@@ -251,7 +256,7 @@ const http = createServer((req, res) => {
   const src = sourceOf(asset, source);
   if (src?.handleHttp(req, res, path, url)) return;
   res.writeHead(404).end();
-});
+}
 
 // Un WebSocketServer por canal y fuente; el enrutado por path se hace en `upgrade`.
 // perMessageDeflate solo para mensajes grandes (snapshots); los deltas pequenos no se comprimen.
@@ -259,8 +264,10 @@ const routes = new Map<string, WebSocketServer>();
 for (const src of sources.values())
   for (const [path, channel] of src.channels) {
     const wss = new WebSocketServer({ noServer: true, perMessageDeflate: { threshold: 1024 } });
-    wss.on("connection", (ws) => channel.add(ws));
-    routes.set(sourcePath(src.id, path, src.asset), wss);
+    const route = sourcePath(src.id, path, src.asset);
+    // el snapshot se serializa en el hilo principal: con historiales grandes puede retrasar a los motores
+    wss.on("connection", (ws) => perf.timed(`snapshot ${route}`, () => channel.add(ws)));
+    routes.set(route, wss);
   }
 http.on("upgrade", (req, socket, head) => {
   const origin = req.headers.origin;
@@ -277,6 +284,7 @@ http.on("upgrade", (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
 });
 
+perf.start();
 http.listen(config.port, async () => {
   console.log(`[server] http/ws on :${config.port} (${[...routes.keys()].join(", ")}, /health)`);
   chainlink.start();

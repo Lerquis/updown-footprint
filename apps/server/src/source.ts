@@ -52,6 +52,7 @@ import { PmFeed, scheduleEngine, TimedEngine } from "./polymarket/timedEngine.js
 import type { LatencyMonitor } from "./polymarket/latency.js";
 import { LiveTrader } from "./polymarket/liveTrader.js";
 import { MakerProbe } from "./polymarket/makerProbe.js";
+import { perf } from "./perf.js";
 import { detectStrengthSet, tokenMid, withRefMove } from "./polymarket/strength.js";
 // [PREDICT desactivado] import type { PredictMarketApi } from "./predict/api.js";
 // [PREDICT desactivado] import { createPredictVenue, type PredictVenue } from "./predict/venue.js";
@@ -469,7 +470,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
     engines3[id].on("step", (st) => {
       tracker.addStep(id, st.slug, st.point, st.signals);
       if (st.signals.length) {
-        liveTrader.onSignals(id, st.signals, tracker.current);
+        liveTrader.onSignals(id, st.signals, tracker.current, clock.now());
         makerProbe.onSignals(id, st.signals, tracker.current);
       }
       engines.broadcast({ type: "decision", engine: id, slug: st.slug, decision: st.decision });
@@ -504,7 +505,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
   tracker.on("record", (record) => {
     if (ready) polymarket.broadcast({ type: "record", record: withStrength(record) });
     // solo se guardan markets resueltos y con los 5 minutos completos (se reintenta al llegar el resultado)
-    if (record.market.status === "closed" && record.complete && marketStore.save(record, { version: ENGINE_VERSION, params: engineParams })) {
+    if (record.market.status === "closed" && record.complete && perf.timed(tag("db save"), () => marketStore.save(record, { version: ENGINE_VERSION, params: engineParams }))) {
       console.log(`[${tag("polymarket")}] guardado ${record.market.slug} (${record.market.result}, pnl ${record.pnl.net})`);
     } else if (record.market.status === "closed" && !record.complete) {
       console.log(`[${tag("polymarket")}] ${record.market.slug} incompleto: no se guarda`);
@@ -693,10 +694,10 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
           depth.broadcast({ type: "column", column: col });
         }, config.depthIntervalMs),
         setInterval(() => {
-          marketStore.flush();
+          perf.timed(tag("db flush"), () => marketStore.flush());
           if (!ready) return;
           engine.tick();
-          const r = monitor.update();
+          const r = perf.timed(tag("analysis"), () => monitor.update());
           if (!r) return;
           analysis.broadcast({ type: "summary", summary: r.summary });
           if (r.changed) analysis.broadcast({ type: "change", summary: r.summary });
@@ -710,14 +711,17 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
           scheduleEngine(
             engines3[id],
             () => clock.now(),
-            (T) => {
-              if (id === "a") tracker.tick(T);
-              engines3[id].step(T, marketAt(T), engine.signals);
-              if (id === "a") {
-                const keep = new Set([tracker.current?.upToken ?? "", tracker.current?.downToken ?? "", tracker.next?.upToken ?? "", tracker.next?.downToken ?? ""]);
-                feed.prune(T - 60_000, keep);
-                books.prune(keep);
-              }
+            (T, timing) => {
+              perf.recordStep(tag(id), timing.lateMs, timing.catchUp);
+              perf.timed(tag(`step ${id}`), () => {
+                if (id === "a") tracker.tick(T);
+                engines3[id].step(T, marketAt(T), engine.signals);
+                if (id === "a") {
+                  const keep = new Set([tracker.current?.upToken ?? "", tracker.current?.downToken ?? "", tracker.next?.upToken ?? "", tracker.next?.downToken ?? ""]);
+                  feed.prune(T - 60_000, keep);
+                  books.prune(keep);
+                }
+              });
             },
             () => ready,
           ),

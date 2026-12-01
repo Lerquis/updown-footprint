@@ -7,6 +7,7 @@ Node (ESM) + TypeScript + `ws`. Corre con `tsx` (dev y prod) porque `@updown/pro
 - `src/source.ts` — `createSource()` (una por activo BTC/ETH y fuente spot/futures, ADR 0018; `AssetMarket` = símbolos y tamaños que cambian entre activos; `sourceLabel` = clave y prefijo de logs): TODO lo que depende de Binance (clientes, `ingest`, orderflow, motores, tracker, base, backups, `LiveTrader`, `MakerProbe`, canales, API de markets/trading). Nada que dependa de la fuente va en `index.ts`. `polymarket/compare.ts`: comparativa spot vs futures (pura, `compare.test.ts`).
 - `src/config.ts` — única lectura de `process.env`.
 - `src/memory.ts` — `memoryReport()` para `/health` (proceso Node + cgroup anon/file).
+- `src/perf.ts` — `perf` (`PerfMonitor`, uno por proceso): retraso del event loop, operaciones síncronas lentas (`perf.timed(nombre, fn)`) y pasos de motores tarde (`recordStep`, desde `scheduleEngine`); `/health` → `perf`. Envolver con `perf.timed` todo lo síncrono que pueda tardar (SQLite, snapshots, cálculos por market); prueba en `perf.test.ts`.
 - `src/binance/` — clientes upstream (uno por stream). Reconexión exponencial; emiten eventos tipados normalizados.
 - `src/store/` — estado en memoria (ring buffers, `OrderBook`).
 - `src/ws/channel.ts` — `Channel<M>` genérico (snapshot al conectar + broadcast). Cada tipo de dato es una instancia montada en `index.ts`.

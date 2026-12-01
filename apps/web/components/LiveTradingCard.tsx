@@ -15,6 +15,8 @@ import { VENUES, type Venue } from "@/lib/venue";
 
 const cents = (v: number | null) => (v === null ? "–" : `${(v * 100).toFixed(1)}¢`);
 const ms = (v: number | null) => (v === null ? "–" : `${Math.round(v)} ms`);
+/** b - a si ambos existen */
+const gap = (a: number | null | undefined, b: number | null | undefined) => (a == null || b == null ? null : b - a);
 const STATUS: Record<LiveTrade["status"], { label: string; cls: string }> = {
   matched: { label: "ejecutada", cls: "border-buy/40 text-buy" },
   delayed: { label: "con retraso", cls: "border-warn/40 text-warn" },
@@ -180,6 +182,12 @@ export function LiveTradingCard({ tr, slug, venue = "polymarket" }: { tr: Tradin
             <b className="font-mono">{ms(avg((t) => t.latencyMs))}</b> · deslizamiento medio{" "}
             <b className="font-mono">{cents(avg((t) => t.slippage))}</b>
           </p>
+          <p className="text-[11px] text-muted-foreground" title="Dónde se va el tiempo entre la señal y la ejecución (medias)">
+            Desglose: señal → paso del motor <b className="font-mono">{ms(avg((t) => gap(t.signalTime, t.decidedAt)))}</b> · cola{" "}
+            <b className="font-mono">{ms(avg((t) => gap(t.decidedAt, t.startedAt)))}</b> · firma <b className="font-mono">{ms(avg((t) => t.signMs))}</b> · inicio → envío{" "}
+            <b className="font-mono">{ms(avg((t) => gap(t.startedAt, t.sentAt)))}</b> · respuesta → confirmada{" "}
+            <b className="font-mono">{ms(avg((t) => gap(t.respondedAt, t.confirmedAt)))}</b>
+          </p>
           <Table className="mt-1 text-xs">
             <TableHeader>
               <TableRow>
@@ -194,11 +202,17 @@ export function LiveTradingCard({ tr, slug, venue = "polymarket" }: { tr: Tradin
                 <TableHead className="text-right" title={`Desde el segundo de la señal hasta que ${v.badge} ejecutó la orden (hora de ${v.badge}, canal de usuario / eventos de la wallet)`}>
                   Señal→ejec.
                 </TableHead>
+                <TableHead className="text-right" title="Desde el segundo de la señal hasta que el motor dio el paso (lo normal es su retraso: 0 / 150 ms; más = servidor atrasado)">
+                  Señal→paso
+                </TableHead>
                 <TableHead className="text-right" title={`Desde el segundo de la señal hasta la respuesta de ${v.badge}`}>
                   Señal→resp.
                 </TableHead>
                 <TableHead className="text-right" title={`Ida y vuelta de ${venue === "predict" ? "POST /v1/orders" : "POST /order"} (firma aparte)`}>
                   Orden
+                </TableHead>
+                <TableHead className="text-right" title="Desde la respuesta hasta que llegó el estado CONFIRMED (liquidado en la cadena) por el canal de usuario">
+                  Resp.→conf.
                 </TableHead>
                 <TableHead>Estado</TableHead>
               </TableRow>
@@ -222,8 +236,10 @@ export function LiveTradingCard({ tr, slug, venue = "polymarket" }: { tr: Tradin
                       {t.filledShares ? `${t.filledShares.toFixed(2)} / ${t.filledUsd.toFixed(2)}` : t.requestedUsd !== null ? `(${t.requestedUsd.toFixed(2)} ${cur})` : t.requestedShares !== null ? `(${t.requestedShares} tok.)` : "–"}
                     </TableCell>
                     <TableCell className="text-right font-mono">{ms(t.matchedAt === null ? null : t.matchedAt - t.signalTime)}</TableCell>
+                    <TableCell className="text-right font-mono">{ms(gap(t.signalTime, t.decidedAt))}</TableCell>
                     <TableCell className="text-right font-mono">{ms(t.respondedAt === null ? null : t.respondedAt - t.signalTime)}</TableCell>
                     <TableCell className="text-right font-mono">{ms(t.latencyMs)}</TableCell>
+                    <TableCell className="text-right font-mono">{ms(gap(t.respondedAt, t.confirmedAt))}</TableCell>
                     <TableCell>
                       <Badge variant="outline" className={STATUS[t.status].cls}>
                         {STATUS[t.status].label}

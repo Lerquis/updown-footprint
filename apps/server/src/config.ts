@@ -165,6 +165,8 @@ export const config = {
     minShares: 5,
     /** canal de usuario: hora exacta (ms) de cada ejecucion */
     userWsUrl: process.env.PM_USER_WS_URL ?? "wss://ws-subscriptions-clob.polymarket.com/ws/user",
+    /** compra omitida si al empezar a ejecutarla la senal tiene mas de estos ms (event loop atrasado). 0 = sin tope */
+    maxSignalAgeMs: num(process.env.PM_LIVE_MAX_SIGNAL_AGE_MS, 0),
   },
   /**
    * Check maker (docs/features/latency.md): ordenes maker REALES (post-only a mejor bid + 1 tick) que siguen las senales del motor

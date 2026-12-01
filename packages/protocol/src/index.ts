@@ -1050,6 +1050,13 @@ export interface LiveTrade {
   signalTime: number;
   /** precio de la senal (ask al comprar, bid al vender) */
   signalPrice: number;
+  /**
+   * instante en que el motor dio el paso que genero la senal (reloj de Binance). Lo normal es `signalTime` + retraso del motor (0 / 150 ms);
+   * mas = el event loop del servidor iba atrasado. null si no se conoce.
+   */
+  decidedAt: number | null;
+  /** instante en que empezo a ejecutarse la orden (tras la cola en serie de ordenes), reloj de Binance; null si no se conoce */
+  startedAt: number | null;
   /** importe paper de la senal (USDC) */
   paperAmount: number;
   /** compra: USDC pedidos · venta: null */
@@ -1068,6 +1075,11 @@ export interface LiveTrade {
    * de la respuesta: el servidor reenvia la operacion con este campo. null hasta entonces o si no se ejecuto.
    */
   matchedAt: number | null;
+  /**
+   * llegada del evento `trade` con estado CONFIRMED (liquidado en la cadena) por el canal de usuario, reloj de Binance. Llega despues de
+   * `matchedAt`; el servidor reenvia la operacion con este campo. null hasta entonces (o si el canal no lo envia).
+   */
+  confirmedAt: number | null;
   /** firmar la orden en local (ms) */
   signMs: number | null;
   status: LiveTradeStatus;

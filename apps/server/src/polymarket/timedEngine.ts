@@ -228,14 +228,21 @@ export class TimedEngine extends EventEmitter<TimedEngineEvents> {
   }
 }
 
+/** Puntualidad de un paso: `lateMs` tras su instante (`T + delayMs`); `catchUp` = segundo recuperado en bloque */
+export interface StepTiming {
+  lateMs: number;
+  catchUp: boolean;
+}
+
 /**
  * Programa un motor: un paso por segundo de Binance, `delayMs` despues de que empiece el segundo siguiente.
- * Recupera segundos si el timer se retrasa (hasta 5). Devuelve la funcion para detenerlo.
+ * Recupera segundos si el timer se retrasa (hasta 5). `run` recibe ademas cuanto tarde corre el paso (`lateMs` = ahora - (T + delayMs))
+ * y si es un segundo recuperado en bloque (`catchUp`: no es el ultimo). Devuelve la funcion para detenerlo.
  */
 export function scheduleEngine(
   engine: TimedEngine,
   now: () => number,
-  run: (T: number) => void,
+  run: (T: number, timing: StepTiming) => void,
   enabled: () => boolean,
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -245,7 +252,7 @@ export function scheduleEngine(
     const T = Math.floor((now() - d) / 1000) * 1000;
     if (enabled()) {
       if (!lastT || T - lastT > 5000) lastT = T - 1000;
-      for (let t = lastT + 1000; t <= T; t += 1000) run(t);
+      for (let t = lastT + 1000; t <= T; t += 1000) run(t, { lateMs: Math.max(0, now() - (t + d)), catchUp: t < T });
       lastT = T;
     }
     timer = setTimeout(loop, Math.max(5, T + 1000 + d - now()));

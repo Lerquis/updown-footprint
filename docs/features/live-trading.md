@@ -24,12 +24,27 @@
 4. **Envío** por su propia conexión HTTP/2 caliente (`ClobH2`) con cabeceras L2 ([ADR 0012](../decisions/0012-conexion-http2-caliente-al-clob.md)).
 5. La respuesta (`makingAmount`/`takingAmount`) se lee con `evaluateFill`: tokens, USDC, precio medio y deslizamiento. Se actualiza la posición real y se emite `LiveTrade`.
 
-Tiempos en cada `LiveTrade`:
-- En reloj de Binance: `signalTime` (segundo en que decidió el motor), `sentAt` y `respondedAt`.
+Tiempos en cada `LiveTrade` (la cadena completa, en orden):
+- En reloj de Binance: `signalTime` (segundo que decidió el motor), `decidedAt` (cuándo se dio de verdad ese paso: lo normal es `signalTime` + retraso del motor, 0 / 150 ms; más = el event loop del servidor iba atrasado), `startedAt` (empieza la ejecución, tras la cola en serie), `sentAt` y `respondedAt`.
 - Duraciones: `latencyMs` (ida y vuelta de `POST /order`) y `signMs` (firma).
 - En reloj de Polymarket: **`matchedAt`**, el instante de la ejecución. Llega por el **canal de usuario** (`wss://ws-subscriptions-clob.polymarket.com/ws/user`, `PM_USER_WS_URL`, autenticado con las credenciales CLOB, PING cada 10 s): evento `trade`, `taker_order_id` = nuestra `orderId`, `timestamp` en ms (`tradeEventMatch`). Suele llegar después de la respuesta HTTP; el servidor reenvía la operación con `matchedAt` y el cliente hace *upsert* por `signalId`. Si llega antes, se guarda hasta que llega la respuesta.
 
+- **`confirmedAt`**: llegada (reloj de Binance) del mismo evento `trade` con estado `CONFIRMED` (liquidado en la cadena; antes pasa por `MATCHED` y `MINED`). No cambia el precio obtenido; importa para vender: hasta entonces los tokens pueden no estar disponibles.
+
 `matchedAt − signalTime` (señal → ejecución) es la medida que importa. `respondedAt − matchedAt` indica cuánto tarda Polymarket en responder después de ejecutar.
+
+### Dónde se pierde el tiempo
+| Tramo | Campos | De quién es |
+|---|---|---|
+| señal → paso | `decidedAt − signalTime` − retraso del motor | nuestro servidor (event loop atrasado; ver `/health` → `perf`) |
+| cola | `startedAt − decidedAt` | nuestro servidor (órdenes en serie) |
+| firma | `signMs` | nuestro servidor |
+| envío → respuesta | `latencyMs` | red + Polymarket (incluye su retención de taker) |
+| respuesta → confirmada | `confirmedAt − respondedAt` | cadena (Polygon) |
+
+`/health` → `perf` muestra, para todo el proceso: `loop` (retraso del event loop: p50/p99/máx de la ventana de 60 s y máximo desde el arranque), `slow` (últimas operaciones síncronas de más de 50 ms: pasos de motores, flush/guardado de SQLite, análisis, peticiones HTTP, snapshots WS por ruta) y `steps` (pasos de motores ejecutados ≥ 250 ms tarde o recuperados en bloque, por fuente y motor). Lo mide `apps/server/src/perf.ts`; también deja un aviso `[perf]` en el log (como mucho uno cada 10 s por causa).
+
+**Tope de antigüedad (`PM_LIVE_MAX_SIGNAL_AGE_MS`, 0 = sin tope):** una **compra** que empieza a ejecutarse más de esos ms después de `signalTime` se omite (`skipped`, "señal tardía"): el precio de la señal ya es viejo. Las ventas se envían siempre (omitirlas dejaría la posición abierta).
 
 ## Latencia real (27 nov, Railway Amsterdam)
 Primeras 4 compras con límite ±2¢: todas `rejected` con "no orders found to match with FAK order". Se comprobó con los trades del market (Data API v2) que el precio subió 4–9¢ en menos de 1 s: otros compradores se llevaron a los vendedores baratos antes de que llegara nuestra orden. Por eso se quitó el límite.
@@ -53,8 +68,8 @@ Primeras 4 compras con límite ±2¢: todas `rejected` con "no orders found to m
 - `components/LiveTradingCard.tsx` (en `PolymarketPanel`, market en curso):
   - interruptor y aviso "ACTIVO · dinero real";
   - posición y gasto;
-  - tabla de operaciones: precio de la señal, límite, precio real, deslizamiento, tokens/USDC, señal→respuesta, orden (ms) y estado;
-  - medias de latencia, señal→respuesta y deslizamiento.
+  - tabla de operaciones: precio de la señal, límite, precio real, deslizamiento, tokens/USDC, señal→ejecución, señal→paso, señal→respuesta, orden (ms), respuesta→confirmada y estado;
+  - medias de latencia, señal→respuesta y deslizamiento, y el desglose medio (señal→paso, cola, firma, inicio→envío, respuesta→confirmada).
 - `PolymarketChart`: en la sección del motor C, cada ejecución real es un **círculo amarillo** en (respuesta, precio real), unido con una línea a la señal.
 
 ## Protocolo

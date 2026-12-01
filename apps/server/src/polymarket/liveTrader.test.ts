@@ -165,9 +165,14 @@ test("realBuyUsd en modo minimo (paper 0): max(1 USDC, 5 tokens al precio de la 
 });
 
 test("tradeEventMatch: id de la orden taker y hora de ejecucion en ms", () => {
-  assert.deepEqual(tradeEventMatch({ event_type: "trade", taker_order_id: "0xo", timestamp: "1782753357257", match_time: "1782753357" }), { orderId: "0xo", at: 1782753357257 });
-  // sin timestamp en ms: match_time en segundos
-  assert.deepEqual(tradeEventMatch({ event_type: "trade", taker_order_id: "0xo", match_time: "1782753357" }), { orderId: "0xo", at: 1782753357000 });
+  assert.deepEqual(tradeEventMatch({ event_type: "trade", taker_order_id: "0xo", timestamp: "1782753357257", match_time: "1782753357", status: "MATCHED" }), {
+    orderId: "0xo",
+    at: 1782753357257,
+    status: "MATCHED",
+  });
+  // sin timestamp en ms: match_time en segundos; el estado se normaliza a mayusculas
+  assert.deepEqual(tradeEventMatch({ event_type: "trade", taker_order_id: "0xo", match_time: "1782753357", status: "confirmed" }), { orderId: "0xo", at: 1782753357000, status: "CONFIRMED" });
+  assert.equal(tradeEventMatch({ event_type: "trade", taker_order_id: "0xo", match_time: "1782753357" })!.status, "");
   assert.equal(tradeEventMatch({ event_type: "order", id: "0xo", timestamp: "1782753357257" }), null);
   assert.equal(tradeEventMatch({ event_type: "trade", timestamp: "1782753357257" }), null);
   assert.equal(tradeEventMatch(null), null);
@@ -186,4 +191,31 @@ test("LiveTrader: solo sigue al motor elegido al activar (C por defecto, A si se
   t.onSignals("a", [sell("de-a")], market("m1"));
   await new Promise((r) => setTimeout(r, 30));
   assert.deepEqual(seen, ["a:de-a"]); // la senal de C se ignora; la de A se procesa (omitida: no hay tokens que vender)
+});
+
+test("LiveTrader: una compra con la senal demasiado vieja se omite sin enviar; anota decidedAt y startedAt", async () => {
+  const t = new LiveTrader(cfg({ maxSignalAgeMs: 1500 }), () => 10_000);
+  t.onMarket(market("m1"));
+  t.setArmed("m1", true);
+  const got = new Promise<import("@updown/protocol").LiveTrade>((r) => t.once("trade", r));
+  // senal del segundo 7000, decidida en 9900 (event loop atrasado), ejecutada en 10000: 3000 ms > 1500
+  t.onSignals("c", [{ id: "s1", slug: "m1", time: 7000, action: "buy", side: "up", reason: "entry", price: 0.5, fee: 0, shares: 10, amount: 5, pSide: 0.6, edge: 0.05, tau: 200 }], market("m1"), 9900);
+  const tr = await got;
+  assert.equal(tr.status, "skipped");
+  assert.equal(tr.sentAt, null);
+  assert.equal(tr.decidedAt, 9900);
+  assert.equal(tr.startedAt, 10_000);
+  assert.equal(tr.confirmedAt, null);
+  assert.match(tr.detail!, /tardia: 3000 ms/);
+});
+
+test("LiveTrader: el tope de antiguedad no afecta a las ventas (se intentan siempre)", async () => {
+  const t = new LiveTrader(cfg({ maxSignalAgeMs: 1 }), () => 99_999);
+  t.onMarket(market("m1"));
+  t.setArmed("m1", true);
+  const got = new Promise<import("@updown/protocol").LiveTrade>((r) => t.once("trade", r));
+  t.onSignals("c", [{ id: "s2", slug: "m1", time: 1, action: "sell", side: "up", reason: "exit", price: 0.7, fee: 0, shares: 10, amount: 7, pSide: 0.4, edge: 0.03, tau: 100 }], market("m1"));
+  const tr = await got;
+  // llega a la comprobacion de posicion (no a la de antiguedad)
+  assert.match(tr.detail!, /sin tokens/);
 });

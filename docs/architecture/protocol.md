@@ -118,13 +118,13 @@ El servidor mide cada `intervalMs` (15 s) la latencia al CLOB de Polymarket (nun
 Compras/ventas reales que siguen al motor elegido (A o C), con el interruptor activado y solo en el market en curso. Ver [live-trading](../features/live-trading.md).
 - `snapshot`: `{ state: LiveTradingState, trades: LiveTrade[] }`.
 - `state`: `{ state }` cuando se activa o desactiva el interruptor, cambia el market o cambia la posición.
-- `trade`: `{ trade: LiveTrade }` en cada orden enviada u omitida, y otra vez cuando llega `matchedAt`. El cliente hace *upsert* por `signalId`.
+- `trade`: `{ trade: LiveTrade }` en cada orden enviada u omitida, y otra vez cuando llegan `matchedAt` y `confirmedAt`. El cliente hace *upsert* por `signalId`.
 - `LiveTradingState`: `enabled`, `disabledReason`, `armedSlug` (market activado o null), `engine` (`a|c|d`), `sizing` (`scaled|min`), `userStream` (estado del canal de usuario de Polymarket), `currentSlug`, `limits` (`scale`, `minUsd`, `maxUsd`, `maxMarketUsd`, `slippage`), `position` (`up`/`down`: `shares`, `costUsd`), `spentUsd`.
 - `LiveTrade`:
   - qué y por qué: `signalId`, `engine`, `slug`, `action`, `side`, `reason`;
-  - la señal: `signalTime` y `signalPrice` (reloj de Binance), `paperAmount`;
+  - la señal: `signalTime` y `signalPrice` (reloj de Binance), `paperAmount`; `decidedAt` (paso del motor que la generó) y `startedAt` (inicio de la ejecución, tras la cola), reloj de Binance, null si no se conocen;
   - lo pedido: `requestedUsd` (compra) o `requestedShares` (venta), `limitPrice`;
-  - tiempos: `sentAt`, `respondedAt`, `latencyMs`, `signMs`, `matchedAt` (ms, reloj de Polymarket, desde el canal de usuario);
+  - tiempos: `sentAt`, `respondedAt`, `latencyMs`, `signMs`, `matchedAt` (ms, reloj de Polymarket, desde el canal de usuario), `confirmedAt` (llegada del estado CONFIRMED por el canal de usuario, reloj de Binance);
   - resultado: `status` (`matched|delayed|unmatched|rejected|error|skipped`), `filledShares`, `filledUsd`, `avgPrice`, `slippage` (+ = peor que la señal), `orderId`, `detail`.
 - `POST /api/trading/arm` con la cabecera `x-trading-password` y el cuerpo `TradingArmRequest` `{ slug, armed, engine?, sizing? }` → `{ state }` o `{ error, state? }`. Respuestas: 401 contraseña incorrecta · 409 no disponible o market que no está en curso.
 

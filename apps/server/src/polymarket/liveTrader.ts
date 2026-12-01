@@ -44,6 +44,11 @@ export interface LiveTraderConfig {
   timeoutMs?: number;
   /** canal de usuario de Polymarket (wss://ws-subscriptions-clob.polymarket.com/ws/user); vacio = no se conecta */
   userWsUrl?: string;
+  /**
+   * antiguedad maxima de una senal de COMPRA al empezar a ejecutarla (ms desde `signalTime`); si se supera, se omite (precio ya viejo).
+   * 0 = sin tope. Las ventas se ejecutan siempre (omitirlas dejaria la posicion abierta).
+   */
+  maxSignalAgeMs?: number;
 }
 
 const round = (v: number, d: number) => Math.round(v * 10 ** d) / 10 ** d;
@@ -112,14 +117,15 @@ export function evaluateFill(
  * Evento `trade` del canal de usuario -> (id de nuestra orden, instante de ejecucion en ms). Nuestras ordenes son taker
  * (`taker_order_id`); `timestamp` va en ms (`match_time` solo en segundos). null si no es un trade utilizable.
  */
-export function tradeEventMatch(ev: unknown): { orderId: string; at: number } | null {
-  const e = ev as { event_type?: string; taker_order_id?: string; timestamp?: string | number; match_time?: string | number } | null;
+export function tradeEventMatch(ev: unknown): { orderId: string; at: number; status: string } | null {
+  const e = ev as { event_type?: string; taker_order_id?: string; timestamp?: string | number; match_time?: string | number; status?: string } | null;
   if (!e || e.event_type !== "trade" || !e.taker_order_id) return null;
   let at = Number(e.timestamp);
   if (!Number.isFinite(at) || at <= 0) at = Number(e.match_time) * 1000;
   if (!Number.isFinite(at) || at <= 0) return null;
   if (at < 1e12) at *= 1000; // por si viniera en segundos
-  return { orderId: e.taker_order_id, at };
+  // el mismo trade llega varias veces al cambiar de estado: MATCHED -> MINED -> CONFIRMED (o RETRYING / FAILED)
+  return { orderId: e.taker_order_id, at, status: String(e.status ?? "").toUpperCase() };
 }
 
 const sha = (s: string) => createHash("sha256").update(s).digest();
@@ -150,6 +156,8 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
   private user: ReconnectingWs | null = null;
   /** ejecuciones que llegaron por el canal antes que la respuesta HTTP: orderId -> ms */
   private earlyMatches = new Map<string, number>();
+  /** confirmaciones (CONFIRMED) que llegaron antes que la respuesta HTTP: orderId -> llegada (reloj de Binance) */
+  private earlyConfirms = new Map<string, number>();
   private currentSlug: string | null = null;
   private position = EMPTY_POS();
   private spentUsd = 0;
@@ -200,7 +208,7 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
       this.user.on("message", (m) => {
         for (const ev of Array.isArray(m) ? m : [m]) {
           const hit = tradeEventMatch(ev);
-          if (hit) this.onMatch(hit.orderId, hit.at);
+          if (hit) this.onMatch(hit.orderId, hit.at, hit.status);
           this.emit("user", ev);
         }
       });
@@ -215,19 +223,32 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
     this.h2?.close();
   }
 
-  /** Hora de ejecucion de una de nuestras ordenes (canal de usuario). Si la respuesta HTTP aun no llego, se guarda para luego. */
-  private onMatch(orderId: string, at: number) {
+  /**
+   * Evento `trade` de una de nuestras ordenes (canal de usuario): hora de ejecucion (`at`, reloj de Polymarket) y, con estado
+   * CONFIRMED, llegada de la confirmacion (reloj de Binance). Si la respuesta HTTP aun no llego, se guarda para luego.
+   */
+  private onMatch(orderId: string, at: number, status = "") {
+    const confirmedAt = status === "CONFIRMED" ? this.now() : null;
     const t = this.trades.find((x) => x.orderId === orderId);
     if (!t) {
-      this.earlyMatches.set(orderId, at);
-      if (this.earlyMatches.size > 100) this.earlyMatches.delete(this.earlyMatches.keys().next().value!);
+      const prev = this.earlyMatches.get(orderId);
+      if (prev === undefined || at < prev) this.earlyMatches.set(orderId, at);
+      if (confirmedAt !== null && !this.earlyConfirms.has(orderId)) this.earlyConfirms.set(orderId, confirmedAt);
+      for (const m of [this.earlyMatches, this.earlyConfirms]) if (m.size > 100) m.delete(m.keys().next().value!);
       return;
     }
+    let changed = false;
     // una orden puede casar en varios trades: la primera ejecucion es la que cuenta
     if (t.matchedAt === null || at < t.matchedAt) {
       t.matchedAt = at;
-      this.emit("trade", { ...t });
+      changed = true;
     }
+    // y la primera confirmacion
+    if (confirmedAt !== null && t.confirmedAt === null) {
+      t.confirmedAt = confirmedAt;
+      changed = true;
+    }
+    if (changed) this.emit("trade", { ...t });
   }
 
   /** Canal de usuario conectado (el check maker lo usa para medir la confirmacion) */
@@ -323,12 +344,15 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
     else this.emit("state", this.state());
   }
 
-  /** Senales de un motor en un paso: solo cuentan las del motor elegido. Se ejecutan en serie y en orden. */
-  onSignals(engine: LiveEngine, signals: PmSignal[], market: PmMarket | null): void {
+  /**
+   * Senales de un motor en un paso: solo cuentan las del motor elegido. Se ejecutan en serie y en orden (una venta necesita la
+   * posicion que dejo la compra anterior). `decidedAt` = instante del paso (reloj de Binance).
+   */
+  onSignals(engine: LiveEngine, signals: PmSignal[], market: PmMarket | null, decidedAt: number = this.now()): void {
     if (engine !== this.engine || !this.armedSlug || !market || market.slug !== this.armedSlug) return;
     for (const s of signals) {
       if (s.slug !== this.armedSlug) continue;
-      this.queue = this.queue.then(() => this.execute(s, market, engine)).catch((e) => console.error(`[live] ${e instanceof Error ? e.message : e}`));
+      this.queue = this.queue.then(() => this.execute(s, market, engine, decidedAt)).catch((e) => console.error(`[live] ${e instanceof Error ? e.message : e}`));
     }
   }
 
@@ -336,6 +360,10 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
     if (t.orderId && this.earlyMatches.has(t.orderId)) {
       t.matchedAt = this.earlyMatches.get(t.orderId)!;
       this.earlyMatches.delete(t.orderId);
+    }
+    if (t.orderId && this.earlyConfirms.has(t.orderId)) {
+      t.confirmedAt = this.earlyConfirms.get(t.orderId)!;
+      this.earlyConfirms.delete(t.orderId);
     }
     this.trades.push(t);
     if (this.trades.length > 50) this.trades.shift();
@@ -345,8 +373,9 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
     this.emit("state", this.state());
   }
 
-  private async execute(s: PmSignal, market: PmMarket, engine: LiveEngine): Promise<void> {
+  private async execute(s: PmSignal, market: PmMarket, engine: LiveEngine, decidedAt: number | null = null): Promise<void> {
     if (!this.builder || !this.h2 || this.armedSlug !== s.slug) return;
+    const startedAt = this.now();
     const token = s.side === "up" ? market.upToken : market.downToken;
     const limitPrice = limitPriceFor(s.action, s.price, this.c.slippage, this.c.tick);
     const base: LiveTrade = {
@@ -358,6 +387,8 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
       reason: s.reason,
       signalTime: s.time,
       signalPrice: s.price,
+      decidedAt,
+      startedAt,
       paperAmount: s.amount,
       requestedUsd: null,
       requestedShares: null,
@@ -366,6 +397,7 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
       respondedAt: null,
       latencyMs: null,
       matchedAt: null,
+      confirmedAt: null,
       signMs: null,
       status: "skipped",
       filledShares: 0,
@@ -376,6 +408,9 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
       detail: null,
     };
     if (!token) return this.record({ ...base, detail: "sin token del market" });
+    const maxAge = this.c.maxSignalAgeMs ?? 0;
+    if (s.action === "buy" && maxAge > 0 && startedAt - s.time > maxAge)
+      return this.record({ ...base, detail: `senal tardia: ${Math.round(startedAt - s.time)} ms > ${maxAge} ms (PM_LIVE_MAX_SIGNAL_AGE_MS)` });
 
     let amount: number;
     if (s.action === "buy") {
