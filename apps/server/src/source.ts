@@ -27,6 +27,9 @@ import {
   type PmRefPoint,
   type PmStrengthSet,
   type PolymarketServerMessage,
+  type PressureHistoryResponse,
+  type PressureSample,
+  type PressureServerMessage,
   type TradingArmRequest,
   type TradingServerMessage,
   type UpstreamState,
@@ -42,6 +45,8 @@ import { TradeBuffer } from "./store/tradeBuffer.js";
 import { OrderBook } from "./store/orderBook.js";
 import { DepthHistory, SeriesHistory } from "./store/depthHistory.js";
 import { computeObi, obiScore, ObiAggregator } from "./analysis/obi.js";
+import { ofiStep, PressureAggregator, topOfBook, type TopOfBook } from "./analysis/pressure.js";
+import { LiquidationClient } from "./binance/liquidationClient.js";
 import { Channel } from "./ws/channel.js";
 import { ExchangeClock } from "./clock.js";
 import { HttpPolymarketApi } from "./polymarket/api.js";
@@ -101,6 +106,8 @@ export interface SourceOptions {
   depthWsUrl: string;
   restUrl: string;
   depthMode: DepthMode;
+  /** WS de liquidaciones (`@forceOrder`); solo futures. Sin el, la presion no lleva liquidaciones (spot) */
+  liqWsUrl?: string;
   depthSnapshotLimit: number;
   backfillPageDelayMs: number;
   dbPath: string;
@@ -167,6 +174,9 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
   const depthClient = new DepthClient(opts.depthWsUrl, opts.restUrl, mk.symbol, book, opts.depthSnapshotLimit, opts.depthMode, tag("depth"));
   // OBI (docs/features/obi.md): una muestra por segundo, solo para ver y guardar; ningun motor la lee.
   const obiHistory = new SeriesHistory<ObiSample>(Math.ceil(config.retentionMs / 1000));
+  // Presion (docs/features/pressure.md): OFI del libro + intensidad de la cinta + liquidaciones, 1 muestra/s; solo para ver y guardar.
+  const pressureHistory = new SeriesHistory<PressureSample>(Math.ceil(config.retentionMs / 1000));
+  const liqClient = opts.liqWsUrl ? new LiquidationClient(opts.liqWsUrl, mk.symbol, tag("liquidations")) : null;
 
   const engine = new OrderflowEngine({
     barMs: config.barMs,
@@ -347,7 +357,33 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
     const sides = book.sides();
     const r = perf.timed(tag("obi"), () => computeObi(sides.bids, sides.asks));
     if (r) obiAgg.push(time, r);
+    // OFI del mejor nivel frente a la lectura anterior (la primera tras (re)sincronizar solo fija la referencia)
+    const top = perf.timed(tag("ofi"), () => topOfBook(sides.bids, sides.asks));
+    if (top) {
+      pressureAgg.addBook(time, prevTop ? ofiStep(prevTop, top) : 0, (top.bidP + top.askP) / 2);
+      pressureLive = true;
+    }
+    prevTop = top;
   });
+  const pressure = new Channel<PressureServerMessage>(() => ({
+    type: "snapshot",
+    symbol: SYMBOL,
+    retentionMs: config.retentionMs,
+    liquidations: liqClient !== null,
+    samples: pressureHistory.snapshot(),
+    upstream: depthClient.state,
+  }));
+  const pressureAgg = new PressureAggregator((s) => {
+    pressureHistory.push(s);
+    marketStore.addPressure(s);
+    pressure.broadcast({ type: "sample", sample: s });
+  }, config.pressure);
+  /**
+   * Las muestras solo se arman con datos EN VIVO y con el libro sincronizado: el relleno historico de trades no pasa por aqui (no hay
+   * libro de entonces y saldrian segundos con OFI 0 y mid 0). Se corta al perder el libro y se reanuda con su siguiente lectura.
+   */
+  let pressureLive = false;
+  let prevTop: TopOfBook | null = null;
   const orderflow = new Channel<OrderflowServerMessage>(() => ({
     type: "snapshot",
     symbol: SYMBOL,
@@ -487,6 +523,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
 
   upstream.on("trade", (t) => {
     clock.observe(t.time); // solo trades en vivo: el relleno historico no sirve para calibrar
+    if (pressureLive) pressureAgg.addTrade(t.time, t.quantity, t.isBuyerMaker);
     if (ready) ingest(t);
     else pending.push(t);
   });
@@ -499,6 +536,15 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
   depthClient.on("state", (s) => {
     depth.broadcast({ type: "status", upstream: s });
     obi.broadcast({ type: "status", upstream: s });
+    pressure.broadcast({ type: "status", upstream: s });
+    if (s !== "connected") {
+      pressureLive = false;
+      prevTop = null;
+    }
+  });
+  // liquidaciones (solo futures): BUY = compra forzada (se liquida un short), SELL = venta forzada (se liquida un long)
+  liqClient?.on("liquidation", (l) => {
+    if (pressureLive) pressureAgg.addLiquidation(l.time, l.side, l.usd);
   });
 
   chainlink.on("price", (p) => feed.onChainlink(p.time, p.value));
@@ -574,6 +620,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
     [CHANNELS.aggTrades, aggTrades as Channel<unknown>],
     [CHANNELS.depth, depth as Channel<unknown>],
     [CHANNELS.obi, obi as Channel<unknown>],
+    [CHANNELS.pressure, pressure as Channel<unknown>],
     [CHANNELS.orderflow, orderflow as Channel<unknown>],
     [CHANNELS.analysis, analysis as Channel<unknown>],
     [CHANNELS.polymarket, polymarket as Channel<unknown>],
@@ -683,6 +730,17 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
         res.end(JSON.stringify(body));
         return true;
       }
+      if (path === "/api/pressure" && req.method === "GET") {
+        // presion guardada (una muestra por segundo): mismos parametros y limites que /api/obi
+        const q = url.searchParams;
+        const num = (k: string) => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : undefined);
+        const to = num("to") ?? (pressureHistory.snapshot().at(-1)?.time ?? 0) + 1000;
+        const from = Math.max(num("from") ?? to - 3600_000, to - 6 * 3600_000);
+        const body: PressureHistoryResponse = { symbol: SYMBOL, liquidations: liqClient !== null, samples: marketStore.pressureBetween(from, to) };
+        res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": config.allowedOrigin || "*" });
+        res.end(JSON.stringify(body));
+        return true;
+      }
       if (path === "/api/markets" && req.method === "GET") {
         // resumen de todos los markets guardados (sin points/barras): ?limit=&from=&to=&order=asc|desc
         const q = url.searchParams;
@@ -727,7 +785,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
         },
         // [PREDICT desactivado] predict: predict ? predict.health() : { enabled: false },
         predict: { enabled: false },
-        depth: { upstream: depthClient.state },
+        depth: { upstream: depthClient.state, liquidations: liqClient?.state ?? null },
         db: dbInfo(),
         live: { enabled: liveTrader.enabled, armedSlug: liveTrader.state().armedSlug, openOrders: liveTrader.state().openOrders ?? 0 },
       };
@@ -737,6 +795,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
     async start(): Promise<void> {
       upstream.start();
       depthClient.start();
+      liqClient?.start();
       liveTrader.onMarket(tracker.current);
       makerProbe.onMarket(tracker.current);
       liveTrader.start();
@@ -833,6 +892,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
       for (const stop of stopEngines) step("engine", stop);
       step("binance", () => upstream.stop());
       step("depth", () => depthClient.stop());
+      step("liquidations", () => liqClient?.stop());
       await makerProbe.stop().catch(() => undefined);
       await liveTrader.stop().catch((e) => console.error(`[shutdown] ${tag("live")}: ${e instanceof Error ? e.message : e}`));
       step("tracker", () => tracker.stop());

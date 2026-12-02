@@ -37,6 +37,7 @@ No se usa ±0,5 %: el libro de futures no llega ahí y esa zona es la que más s
 - La utilidad real es una hipótesis hasta medirla con datos guardados (OBI de hace 1, 3 y 5 s frente al movimiento posterior y el resultado de los markets de 5 min).
 
 ## Pendiente / ideas
+- Complemento: [presión de mercado](pressure.md) (OFI del mejor nivel, cinta, liquidaciones) mide lo que *cambia y se ejecuta*; el OBI, lo que está *en reposo*.
 - Estudio fuera de línea con `/api/obi` y los markets guardados (correlación con el retorno a 1/3/5/30 s; spot frente a futures).
 - Variación del OBI (ahora − hace 1 s y 3 s) en la gráfica o como columna calculada.
 - Si O supera a su control R ([obi-engine](obi-engine.md)): sumarlo a A o C como dato "a fecha", con un ADR nuevo.

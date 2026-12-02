@@ -53,6 +53,16 @@ Todos los timestamps (`AggTrade.time`, `DepthColumn.time`, `FootprintBar.start`,
 
 `ObiSample`: `time` (inicio del segundo), `mid`, y cuatro arreglos con un valor por métrica en el orden de `metrics` (`OBI_METRICS` = `l1, top5, b2, b10, w`): `last` (final del segundo), `mean`, `min`, `max`. Cada valor es `(bid − ask)/(bid + ask)` ∈ [−1, +1]. Definición de las métricas y uso: [obi.md](../features/obi.md). HTTP: `GET /api/obi?from=&to=` → `ObiHistoryResponse` (lo guardado; por defecto la última hora, máx. 6 h). Solo informativo: ningún motor lo usa ([ADR 0023](../decisions/0023-obi-solo-observacional.md)).
 
+## Canal `/ws/pressure` (presión de mercado)
+
+| `type` | Campos | Cuándo |
+|---|---|---|
+| `snapshot` | `symbol`, `retentionMs`, `liquidations`, `samples: PressureSample[]` (antiguo→reciente), `upstream` | Al conectar |
+| `sample` | `sample: PressureSample` | Cada segundo |
+| `status` | `upstream` | Cambia el estado de la conexión del libro de Binance |
+
+`PressureSample`: `time` (inicio del segundo), `mid`, `ofi`, `ofiZ`, `trades`, `buyVol`, `sellVol`, `tradesZ`, `volZ`, `liqBuy`, `liqSell`, `cascade` (`−1 | 0 | 1`). El orden de los campos numéricos guardados es `PRESSURE_FIELDS`. `liquidations: false` en spot (no hay stream de liquidaciones: esos campos valen 0). Definición de cada lectura: [pressure.md](../features/pressure.md). HTTP: `GET /api/pressure?from=&to=` → `PressureHistoryResponse` (lo guardado; por defecto la última hora, máx. 6 h). Solo informativo: ningún motor lo usa ([ADR 0025](../decisions/0025-presion-observacional.md)).
+
 ## Canal `/ws/orderflow` (footprint, CVD, señales)
 
 | `type` | Campos | Cuándo |

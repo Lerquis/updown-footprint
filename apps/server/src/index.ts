@@ -132,6 +132,7 @@ const futuresOf = (asset: MarketAsset, market: AssetMarket, dbPath: string, back
       depthWsUrl: fc.depthWsUrl,
       restUrl: fc.restUrl,
       depthMode: "futures",
+      liqWsUrl: fc.liqWsUrl,
       depthSnapshotLimit: fc.depthSnapshotLimit,
       backfillPageDelayMs: fc.backfillPageDelayMs,
       dbPath,

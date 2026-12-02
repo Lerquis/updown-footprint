@@ -24,6 +24,9 @@ Copiar `apps/*/.env.example` a `.env` / `.env.local` si se quiere cambiar la con
 | server | `BINANCE_FUTURES_REST_URL` | https://fapi.binance.com/fapi/v1 | Fuente futures: snapshot del libro y relleno |
 | server | `FUTURES_DEPTH_SNAPSHOT_LIMIT` | 1000 | Niveles del snapshot del libro de futuros (máximo 1000) |
 | server | `FUTURES_BACKFILL_DELAY_MS` | 600 | Pausa entre páginas del relleno de futuros (rate limit) |
+| server | `BINANCE_FUTURES_LIQ_WS_URL` | wss://fstream.binance.com/market/ws | Fuente futures: liquidaciones (`@forceOrder`); solo llegan por `/market` |
+| server | `PRESSURE_WINDOW_S`, `PRESSURE_MIN_SAMPLES`, `PRESSURE_GRACE_MS` | 300, 30, 1500 | Presión de mercado: ventana móvil (s) de los z-scores de la cinta y del OFI, segundos mínimos para dar z y espera para cerrar un segundo ([pressure](../features/pressure.md)) |
+| server | `PRESSURE_LIQ_WINDOW_S`, `PRESSURE_LIQ_MIN_EVENTS`, `PRESSURE_LIQ_MIN_USD`, `PRESSURE_LIQ_DOMINANCE` | 10, 3, 100000, 2 | Cascada de liquidaciones: ventana (s), eventos y USD mínimos en una dirección y veces sobre la contraria |
 | server | `FUTURES_DB_PATH` | junto a `PM_DB_PATH`: `polymarket-futures.db` | Base de futures (con la generación: `polymarket-futures-v2.db`) |
 | server | `ETH_ENABLED` | true | ETH como segundo activo ([eth-asset](../features/eth-asset.md)); `FUTURES_ENABLED` vale para los dos |
 | server | `ETH_SYMBOL`, `ETH_PM_SYMBOL`, `ETH_PM_SLUG_PREFIX` | ethusdt, ETH, eth-updown-5m | Símbolo de Binance, símbolo de crypto-price y prefijo del slug de Polymarket |

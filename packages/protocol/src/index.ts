@@ -26,6 +26,8 @@ export const CHANNELS = {
   depth: "/ws/depth",
   /** desequilibrio del libro (OBI), una muestra por segundo (`ObiServerMessage`; solo para ver y estudiar, ningun motor lo usa) */
   obi: "/ws/obi",
+  /** presion de mercado (OFI del libro, intensidad de la cinta, liquidaciones), una muestra por segundo (`PressureServerMessage`; solo para ver y estudiar) */
+  pressure: "/ws/pressure",
   orderflow: "/ws/orderflow",
   analysis: "/ws/analysis",
   polymarket: "/ws/polymarket",
@@ -161,6 +163,59 @@ export interface ObiHistoryResponse {
   symbol: string;
   metrics: readonly ObiMetric[];
   samples: ObiSample[];
+}
+
+// ───────────────────────── Canal pressure (OFI, intensidad de la cinta, liquidaciones) ─────────────────────────
+
+/**
+ * Resumen de UN segundo de presión de mercado (docs/features/pressure.md). `time` = inicio del segundo, reloj de Binance.
+ *  - ofi:     order flow imbalance del mejor nivel (Cont-Kukanov-Stoikov) sumado en el segundo, en activo base. + = entra compra / se
+ *             retira venta en el top of book (el precio tiende a subir); − = lo contrario.
+ *  - ofiZ:    ofi dividido por su RMS de la ventana móvil (0 mientras no hay historia suficiente)
+ *  - trades:  aggTrades del segundo (frecuencia de ejecuciones)
+ *  - buyVol / sellVol: volumen agresor comprador / vendedor, en activo base
+ *  - tradesZ / volZ: z-score de `trades` y del volumen total (buy + sell) frente a su media móvil (0 sin historia suficiente)
+ *  - liqBuy / liqSell: USD liquidados en el segundo. liqBuy = compras forzadas (se liquidan SHORTS, empuja al alza);
+ *             liqSell = ventas forzadas (se liquidan LONGS, empuja a la baja). Solo futures; en spot siempre 0.
+ *  - cascade: +1 / −1 si en los últimos segundos hay un cluster de liquidaciones en esa dirección (+1 = compras forzadas), 0 si no
+ */
+export interface PressureSample {
+  time: number;
+  /** precio medio (mid) al final del segundo */
+  mid: number;
+  ofi: number;
+  ofiZ: number;
+  trades: number;
+  buyVol: number;
+  sellVol: number;
+  tradesZ: number;
+  volZ: number;
+  liqBuy: number;
+  liqSell: number;
+  cascade: -1 | 0 | 1;
+}
+
+/** Campos numéricos de `PressureSample` (sin `time` ni `mid`), en el orden en que se guardan en la base */
+export const PRESSURE_FIELDS = ["ofi", "ofiZ", "trades", "buyVol", "sellVol", "tradesZ", "volZ", "liqBuy", "liqSell", "cascade"] as const;
+
+export type PressureServerMessage =
+  | {
+      type: "snapshot";
+      symbol: string;
+      retentionMs: number;
+      /** false en spot: no existe el stream de liquidaciones (`liqBuy`, `liqSell` y `cascade` valen 0) */
+      liquidations: boolean;
+      samples: PressureSample[];
+      upstream: UpstreamState;
+    }
+  | { type: "sample"; sample: PressureSample }
+  | { type: "status"; upstream: UpstreamState };
+
+/** Respuesta de `GET /api/pressure?from=&to=` (ms del reloj de Binance, `to` exclusivo): lo guardado, de antiguo a reciente. */
+export interface PressureHistoryResponse {
+  symbol: string;
+  liquidations: boolean;
+  samples: PressureSample[];
 }
 
 // ───────────────────────── Canal orderflow (footprint, CVD, señales) ─────────────────────────

@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { OBI_METRICS, type AggTrade, type DepthColumn, type ObiSample, type PmEngineRun, type PmMarketRow, type PmRecord } from "@updown/protocol";
+import { OBI_METRICS, PRESSURE_FIELDS, type AggTrade, type DepthColumn, type ObiSample, type PmEngineRun, type PressureSample, type PmMarketRow, type PmRecord } from "@updown/protocol";
 
 /** Margen de aggTrades guardado ANTES del inicio de cada market: el motor necesita historia (sigma 15 min, CVD, footprint) para reproducirse. */
 export const TRADES_LEAD_MS = 10 * 60_000;
@@ -38,6 +38,7 @@ export class MarketStore {
   private tradeBuf: AggTrade[] = [];
   private depthBuf: { col: DepthColumn; step: number }[] = [];
   private obiBuf: ObiSample[] = [];
+  private pressureBuf: PressureSample[] = [];
 
   /**
    * @param coverage de donde sale si hubo aggTrades de Binance durante un market (por defecto, de esta misma base). Las bases que
@@ -81,6 +82,12 @@ export class MarketStore {
       );
       -- OBI (docs/features/obi.md): 1 muestra por segundo; v = Float32 [last, mean, min, max] x metricas (orden de OBI_METRICS)
       CREATE TABLE IF NOT EXISTS obi_samples (
+        time INTEGER PRIMARY KEY,
+        mid REAL NOT NULL,
+        v BLOB NOT NULL
+      );
+      -- Presion (docs/features/pressure.md): 1 muestra por segundo; v = Float32 con los campos de PRESSURE_FIELDS, en ese orden
+      CREATE TABLE IF NOT EXISTS pressure_samples (
         time INTEGER PRIMARY KEY,
         mid REAL NOT NULL,
         v BLOB NOT NULL
@@ -174,12 +181,19 @@ export class MarketStore {
     if (this.obiBuf.length >= 120) this.flush();
   }
 
+  addPressure(s: PressureSample): void {
+    this.pressureBuf.push(s);
+    if (this.pressureBuf.length >= 120) this.flush();
+  }
+
   /** Vuelca los buffers a disco (el servidor lo llama cada segundo y al apagar). */
   flush(): void {
-    if (!this.tradeBuf.length && !this.depthBuf.length && !this.obiBuf.length) return;
+    if (!this.tradeBuf.length && !this.depthBuf.length && !this.obiBuf.length && !this.pressureBuf.length) return;
     const trades = this.tradeBuf;
     const depth = this.depthBuf;
     const obi = this.obiBuf;
+    const pressure = this.pressureBuf;
+    this.pressureBuf = [];
     this.tradeBuf = [];
     this.depthBuf = [];
     this.obiBuf = [];
@@ -191,6 +205,8 @@ export class MarketStore {
       for (const { col, step } of depth) id.run(col.time, col.mid, col.lo, step, packQ(col.q));
       const io = this.db.prepare("INSERT OR IGNORE INTO obi_samples (time, mid, v) VALUES (?, ?, ?)");
       for (const s of obi) io.run(s.time, s.mid, packQ([...s.last, ...s.mean, ...s.min, ...s.max]));
+      const ip = this.db.prepare("INSERT OR IGNORE INTO pressure_samples (time, mid, v) VALUES (?, ?, ?)");
+      for (const s of pressure) ip.run(s.time, s.mid, packQ(PRESSURE_FIELDS.map((f) => s[f])));
       this.db.exec("COMMIT");
     } catch (e) {
       this.db.exec("ROLLBACK");
@@ -230,6 +246,35 @@ export class MarketStore {
     return rows.map((r) => {
       const v = unpackQ(r.v).map((x) => Math.round(x * 1e4) / 1e4); // Float32 -> los 4 decimales guardados
       return { time: r.time, mid: r.mid, last: v.slice(0, n), mean: v.slice(n, 2 * n), min: v.slice(2 * n, 3 * n), max: v.slice(3 * n, 4 * n) };
+    });
+  }
+
+  /** Muestras de presion con from <= time < to, de antiguo a reciente. */
+  pressureBetween(from: number, to: number): PressureSample[] {
+    this.flush();
+    const rows = this.db.prepare("SELECT time, mid, v FROM pressure_samples WHERE time >= ? AND time < ? ORDER BY time").all(from, to) as {
+      time: number;
+      mid: number;
+      v: Uint8Array;
+    }[];
+    return rows.map((r) => {
+      const v = unpackQ(r.v).map((x) => Math.round(x * 1e4) / 1e4); // Float32 -> 4 decimales
+      const f = (name: (typeof PRESSURE_FIELDS)[number]) => v[PRESSURE_FIELDS.indexOf(name)] ?? 0;
+      const c = f("cascade");
+      return {
+        time: r.time,
+        mid: r.mid,
+        ofi: f("ofi"),
+        ofiZ: f("ofiZ"),
+        trades: f("trades"),
+        buyVol: f("buyVol"),
+        sellVol: f("sellVol"),
+        tradesZ: f("tradesZ"),
+        volZ: f("volZ"),
+        liqBuy: f("liqBuy"),
+        liqSell: f("liqSell"),
+        cascade: c > 0 ? 1 : c < 0 ? -1 : 0,
+      };
     });
   }
 

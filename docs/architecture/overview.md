@@ -23,7 +23,8 @@ El servidor es el **único consumidor** de datos de mercado y el **único dueño
 | `AggTradeClient` (`server/src/binance`) | Conexión upstream, normalización, reconexión exponencial, estado `connecting/connected/reconnecting` |
 | `backfillTrades` (`server/src/binance`) | Al arrancar descarga `RETENTION_MS` de aggTrades por REST; luego se solapa con el vivo (dedupe por id) |
 | `DepthClient` (`server/src/binance`) | Sincroniza el `OrderBook` local (snapshot REST + diffs, resync si hay hueco). [ADR 0004](../decisions/0004-libro-local-y-heatmap.md) |
-| `TradeBuffer`, `OrderBook`, `DepthHistory`/`SeriesHistory` (`server/src/store`) | Memoria: trades por tiempo, libro por nivel, columnas del heatmap y muestras del OBI |
+| `TradeBuffer`, `OrderBook`, `DepthHistory`/`SeriesHistory` (`server/src/store`) | Memoria: trades por tiempo, libro por nivel, columnas del heatmap y muestras del OBI y de la presión |
+| `PressureAggregator`, `ofiStep`, `detectCascade` (`server/src/analysis/pressure.ts`) + `LiquidationClient` (`binance/liquidationClient.ts`, solo futures) | OFI del libro + intensidad de la cinta (z-score) + liquidaciones → una muestra por segundo → `/ws/pressure` y tabla `pressure_samples` (solo informativo, [pressure.md](../features/pressure.md)) |
 | `computeObi`, `ObiAggregator` (`server/src/analysis/obi.ts`) | OBI por diff del libro → una muestra por segundo → `/ws/obi` y tabla `obi_samples` (solo informativo, [obi.md](../features/obi.md)) |
 | `OrderflowEngine` (`server/src/analysis/engine.ts`) | Trades → barras footprint, CVD por segundo, detección de señales al cerrar cada barra |
 | `PolymarketTracker` (`server/src/polymarket/tracker.ts`) | Rota el market de 5 min con el reloj de Binance, muestrea Chainlink y los precios de los tokens Up/Down cada segundo y archiva cada market terminado con su footprint/CVD/señales |
@@ -41,7 +42,7 @@ El servidor es el **único consumidor** de datos de mercado y el **único dueño
 | `index.ts` | Composición: Chainlink y `LatencyMonitor` compartidos, una fuente por mercado, HTTP (`/health`, `/api/compare`, `/api/replays` y la API de cada fuente), enrutado de upgrade por fuente, check de Origin |
 | `compare.ts` (`polymarket/`) | Comparativa spot vs futures por motor: adelanto y precio de la primera entrada, P&L |
 | `useWsChannel` (`web/lib`) | Conexión WS genérica con reconexión; la usan todos los hooks. Añade la fuente elegida (`lib/source.tsx`, `SourceProvider`) a la ruta |
-| `useAggTrades`, `useDepth`, `useObi`, `useOrderflow`, `useAnalysis` (`web/lib`) | Estado de cada canal (poda por `retentionMs`) |
+| `useAggTrades`, `useDepth`, `useObi`, `usePressure`, `useOrderflow`, `useAnalysis` (`web/lib`) | Estado de cada canal (poda por `retentionMs`) |
 | `exchangeClock` (`web/lib`) | Estimación del reloj de Binance en el navegador |
 | `ChartView` + `chartInteractions` (`web/lib`) | Zoom/desplazamiento compartido por la gráfica de precio y la de CVD |
 | `BookmapChart`, `CvdChart`, `ObiChart` (`web/components`) | Canvas: heatmap + burbujas + señales; CVD con divergencias; OBI (mismo eje de tiempo) |

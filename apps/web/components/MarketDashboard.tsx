@@ -15,6 +15,7 @@ import { useChartViewCustom } from "@/lib/useChartViewCustom";
 import { useDepth } from "@/lib/useDepth";
 import { OBI_LABEL, OBI_STATS } from "@/lib/obiLabels";
 import { useObi } from "@/lib/useObi";
+import { usePressure } from "@/lib/usePressure";
 import { useOrderflow } from "@/lib/useOrderflow";
 import { usePolymarket } from "@/lib/usePolymarket";
 import { useLatency } from "@/lib/useLatency";
@@ -115,6 +116,7 @@ function MarketDashboard({ onSourceChange }: { onSourceChange: (s: MarketSource)
   const depth = useDepth();
   const flow = useOrderflow();
   const obi = useObi();
+  const pressure = usePressure();
   const pm = usePolymarket();
   const lat = useLatency();
   // [PREDICT desactivado] Predict esta comentado entero (ADR 0017): sin estos hooks no se abre ningun WS de Predict.
@@ -279,7 +281,7 @@ function MarketDashboard({ onSourceChange }: { onSourceChange: (s: MarketSource)
           </Panel>
 
           <LatencyPanel lat={lat} />
-          <PolymarketPanel pm={pm} flow={flow} obi={obi} />
+          <PolymarketPanel pm={pm} flow={flow} obi={obi} pressure={pressure} />
           {/* [PREDICT desactivado] <LatencyPanel lat={pfLat} venue="predict" /> */}
           {/* [PREDICT desactivado] <PolymarketPanel pm={pf} flow={flow} venue="predict" /> */}
           <FootprintPanel bars={flow.bars} signals={flow.signals} />

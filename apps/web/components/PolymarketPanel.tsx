@@ -10,6 +10,7 @@ import { exchangeClock } from "@/lib/exchangeClock";
 import { fmtClockHM, fmtDayShort } from "@/lib/flow";
 import { OBI_LABEL, OBI_STATS } from "@/lib/obiLabels";
 import { useObiWindow, type ObiView } from "@/lib/useObi";
+import { usePressureWindow, type PressureView } from "@/lib/usePressure";
 import type { OrderflowView } from "@/lib/useOrderflow";
 import { useFetchRecord, useMarketRows } from "@/lib/useMarketRows";
 import { sliceFlow, type PolymarketView } from "@/lib/usePolymarket";
@@ -164,7 +165,7 @@ function StrengthList({ strength, start, refLabel }: { strength: PmStrengthSet; 
  * Market Up/Down del activo en vivo + revisión de los markets anteriores junto al flujo de Binance. El mismo panel sirve a Polymarket y a
  * Predict.fun (`venue`): mismos motores y misma gráfica; Predict no tiene compras reales.
  */
-export function PolymarketPanel({ pm, flow, obi, venue = "polymarket" }: { pm: PolymarketView; flow: OrderflowView; obi?: ObiView; venue?: Venue }) {
+export function PolymarketPanel({ pm, flow, obi, pressure, venue = "polymarket" }: { pm: PolymarketView; flow: OrderflowView; obi?: ObiView; pressure?: PressureView; venue?: Venue }) {
   const v = VENUES[venue];
   const [selected, setSelected] = useState<string>(LIVE);
   const [fetched, setFetched] = useState<PmRecord | null>(null);
@@ -274,6 +275,8 @@ export function PolymarketPanel({ pm, flow, obi, venue = "polymarket" }: { pm: P
   const m = view?.market ?? null;
   // desde 60 s antes del inicio: el OBI no se corta al abrir el market (se guarda continuo)
   const obiSamples = useObiWindow(m ? m.start - OBI_LEAD_MS : null, m?.end ?? null, isLive, obi?.samples ?? []);
+  // presion (OFI, cinta, liquidaciones): misma ventana que el OBI (docs/features/pressure.md)
+  const pressureSamples = usePressureWindow(m ? m.start - OBI_LEAD_MS : null, m?.end ?? null, isLive, pressure?.samples ?? []);
   const last = view?.points[view.points.length - 1];
   // activos baratos (SOL): mas decimales en los precios
   const pxDec = (last?.chainlink ?? m?.priceToBeat ?? 1e4) < 1000 ? 3 : 2;
@@ -389,6 +392,7 @@ export function PolymarketPanel({ pm, flow, obi, venue = "polymarket" }: { pm: P
                 strength={view.strength}
                 reference={view.ref}
                 obi={obi ? { samples: obiSamples, metric: OBI_METRICS.indexOf(obiMetric), stat: obiStat, label: OBI_LABEL[obiMetric].label } : null}
+                pressure={pressure ? { samples: pressureSamples, liquidations: pressure.liquidations } : null}
               />
             </div>
             {obi && (

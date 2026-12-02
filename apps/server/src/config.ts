@@ -53,6 +53,8 @@ export const config = {
      */
     tradesWsUrl: process.env.BINANCE_FUTURES_TRADES_WS_URL ?? "wss://fstream.binance.com/market/ws",
     depthWsUrl: process.env.BINANCE_FUTURES_DEPTH_WS_URL ?? "wss://fstream.binance.com/public/ws",
+    /** liquidaciones (`@forceOrder`): solo llegan por /market (comprobado: por /public y /ws conectan pero no envian nada) */
+    liqWsUrl: process.env.BINANCE_FUTURES_LIQ_WS_URL ?? "wss://fstream.binance.com/market/ws",
     restUrl: process.env.BINANCE_FUTURES_REST_URL ?? "https://fapi.binance.com/fapi/v1",
     /** el snapshot REST del libro de futuros admite como maximo 1000 niveles */
     depthSnapshotLimit: num(process.env.FUTURES_DEPTH_SNAPSHOT_LIMIT, 1000),
@@ -281,6 +283,21 @@ export const config = {
     full: num(process.env.PM_O_FULL, 0.5),
     /** cuanto desplaza el OBI la media (el `flowGain` de A y C, 0,3, esta calibrado para el footprint y con el OBI casi no se nota); solo O */
     gain: num(process.env.PM_O_GAIN, 1),
+  },
+  /**
+   * Presion de mercado (docs/features/pressure.md): OFI del libro, intensidad de la cinta y cascadas de liquidaciones, 1 muestra/s.
+   * `windowS`: ventana movil (s) de las medias de la cinta y del RMS del OFI (300-900 = 5-15 min). `minSamples`: segundos minimos en la
+   * ventana para dar z-score. Cascada = `liqMinEvents` liquidaciones y `liqMinUsd` USD en la misma direccion dentro de `liqWindowS`
+   * segundos, con al menos `liqDominance` veces lo de la direccion contraria. El umbral en USD es comun a BTC y ETH (ajustar si hace falta).
+   */
+  pressure: {
+    windowS: num(process.env.PRESSURE_WINDOW_S, 300),
+    minSamples: num(process.env.PRESSURE_MIN_SAMPLES, 30),
+    graceMs: num(process.env.PRESSURE_GRACE_MS, 1500),
+    liqWindowS: num(process.env.PRESSURE_LIQ_WINDOW_S, 10),
+    minEvents: num(process.env.PRESSURE_LIQ_MIN_EVENTS, 3),
+    minUsd: num(process.env.PRESSURE_LIQ_MIN_USD, 100_000),
+    dominance: num(process.env.PRESSURE_LIQ_DOMINANCE, 2),
   },
   // ── Predict.fun (rondas BTC Up/Down 5m, docs/features/predict-markets.md) ──
   predict: {

@@ -75,6 +75,8 @@ export interface Watermarks {
   depth: number;
   /** obi_samples.time (ausente en el estado guardado por versiones anteriores: cuenta como 0) */
   obi: number;
+  /** pressure_samples.time (ausente en el estado guardado por versiones anteriores: cuenta como 0) */
+  pressure: number;
   /** markets.saved_at */
   markets: number;
 }
@@ -91,12 +93,13 @@ const TABLES = [
   { name: "agg_trades", col: "time", hw: "trades", replace: false },
   { name: "depth_columns", col: "time", hw: "depth", replace: false },
   { name: "obi_samples", col: "time", hw: "obi", replace: false },
+  { name: "pressure_samples", col: "time", hw: "pressure", replace: false },
   { name: "markets", col: "saved_at", hw: "markets", replace: true },
 ] as const;
 
 /** Lo mas nuevo de cada tabla (0 si no hay filas o tabla) */
 export function watermarks(db: DatabaseSync, schema = "main"): Watermarks {
-  const out: Watermarks = { trades: 0, depth: 0, obi: 0, markets: 0 };
+  const out: Watermarks = { trades: 0, depth: 0, obi: 0, pressure: 0, markets: 0 };
   for (const t of TABLES) {
     try {
       out[t.hw] = (db.prepare(`SELECT coalesce(max(${t.col}), 0) AS v FROM ${schema}.${t.name}`).get() as { v: number }).v;
@@ -121,7 +124,7 @@ const exportDeltaSource = `(src, outPath, since) => {
   try {
     src.exec("BEGIN");
     try {
-      const hw = { trades: 0, depth: 0, obi: 0, markets: 0 };
+      const hw = { trades: 0, depth: 0, obi: 0, pressure: 0, markets: 0 };
       for (const t of TABLES) {
         try { hw[t.hw] = src.prepare("SELECT coalesce(max(" + t.col + "), 0) AS v FROM main." + t.name).get().v; } catch { hw[t.hw] = 0; }
       }

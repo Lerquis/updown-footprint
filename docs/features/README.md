@@ -5,6 +5,7 @@
 | Feed de AggTrades de Binance | Implementada | [aggtrades-feed.md](aggtrades-feed.md) |
 | Gráfica Bookmap (heatmap + burbujas, zoom) | Implementada | [heatmap-bookmap.md](heatmap-bookmap.md) |
 | Desequilibrio del libro (OBI): se calcula, se guarda cada segundo y se grafica; solo lo lee el motor de prueba O | Implementada (1 dic, ADR 0023) | [obi.md](obi.md) |
+| Presión de mercado (OFI del mejor nivel, intensidad de la cinta con z-score y cascadas de liquidaciones): se calcula, se guarda cada segundo y se grafica bajo el OBI en Polymarket; ningún motor la lee | Implementada (2 dic, ADR 0025) | [pressure.md](pressure.md) |
 | Footprint, CVD y señales (apilados, absorción, agotamiento, divergencias) | Implementada | [orderflow-signals.md](orderflow-signals.md) |
 | Monitor de escenarios | Implementada (ya no se muestra en el dashboard; lo reemplaza el motor de señales) | [scenario-monitor.md](scenario-monitor.md) |
 | Motor de señales de compra/venta Up/Down 5m + base de datos de markets | Implementada | [signal-engine.md](signal-engine.md) |
