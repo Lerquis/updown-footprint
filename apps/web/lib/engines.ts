@@ -61,14 +61,16 @@ export function paperNet(trades: PmSignal[], result: "up" | "down" | null): numb
   return Math.round((net + open[result]) * 100) / 100;
 }
 
-export const ENGINE_IDS: PmEngineId[] = ["a", "c"];
+export const ENGINE_IDS: PmEngineId[] = ["a", "c", "o", "r"];
 /** Motores con las mismas reglas (los que se comparan segundo a segundo) */
 export const SAME_RULES: PmEngineId[] = ["a", "c"];
 /** Nombre corto y descripcion de cada motor (retrasos por defecto; el servidor envia los reales por el canal engines) */
-export const ENGINE_LABEL: Record<PmEngineId, string> = { a: "Motor A", c: "Motor C" };
+export const ENGINE_LABEL: Record<PmEngineId, string> = { a: "Motor A", c: "Motor C", o: "Motor O (OBI)", r: "Motor R (control)" };
 export const ENGINE_DESC: Record<PmEngineId, string> = {
   a: "segundo exacto, lo último recibido",
   c: "segundo + 150 ms, datos a fecha",
+  o: "como C, pero el único flujo es el desequilibrio del libro (OBI): distancia, tiempo y OBI",
+  r: "control de O: como O con el OBI en cero (solo distancia y tiempo)",
 };
 
 /** Variantes de SS (docs/features/sol-strength.md) */

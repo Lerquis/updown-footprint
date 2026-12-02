@@ -32,6 +32,12 @@ export const ASSET_INFO: Record<MarketAsset, { ticker: string; name: string; pai
   eth: { ticker: "ETH", name: "Ethereum", pair: "ETHUSDT", glyph: "Ξ", charts: ["c"] },
 };
 
+/**
+ * Activos que se muestran. [SOL congelado] (ADR 0022): el hueco "eth" consumia Solana y el servidor ya no lo crea; para volver a
+ * mostrarlo, usar `ASSETS` del protocolo (y reactivarlo en el servidor).
+ */
+export const ACTIVE_ASSETS: readonly MarketAsset[] = ["btc"];
+
 /** Fuente elegida para un activo, recordada en el navegador (BTC conserva la clave de siempre) */
 export function useStoredSource(asset: MarketAsset): [MarketSource, (s: MarketSource) => void] {
   return useStored<MarketSource>(asset === "btc" ? "updown.source" : `updown.source.${asset}`, "spot", SOURCES);

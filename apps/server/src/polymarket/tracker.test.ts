@@ -39,7 +39,7 @@ test("slotStart alinea a la ventana", () => {
 });
 
 test("buildRecord recorta barras y CVD a la ventana", () => {
-  const rec = buildRecord(market(T0), { a: { points: [] as PmPoint[], trades: [] }, c: { points: [], trades: [] } }, flow);
+  const rec = buildRecord(market(T0), { a: { points: [] as PmPoint[], trades: [] }, c: { points: [], trades: [] }, o: { points: [], trades: [] }, r: { points: [], trades: [] } }, flow);
   assert.deepEqual(rec.bars.map((b) => b.start), [T0, T0 + 60_000]);
   assert.deepEqual(rec.cvd.map((p) => p.cvd), [1, 2]);
 });

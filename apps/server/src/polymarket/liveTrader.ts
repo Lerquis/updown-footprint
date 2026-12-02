@@ -4,10 +4,12 @@ import { OrderBuilder, OrderType, orderToJsonV2, Side, SignatureTypeV2 } from "@
 import { createWalletClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { polygon } from "viem/chains";
-import type { LiveEngine, LiveSizing, LiveTrade, LiveTradingState, PmMarket, PmSide, PmSignal, UpstreamState } from "@updown/protocol";
+import type { LiveEngine, LiveExecution, LiveSizing, LiveTrade, LiveTradingState, PmMarket, PmSide, PmSignal, UpstreamState } from "@updown/protocol";
 import { ClobH2 } from "./clobConnection.js";
 import { ReconnectingWs } from "./reconnectingWs.js";
 import { l2Headers, responseDetail, type ClobCreds } from "./latency.js";
+import { makerPrice } from "./makerProbe.js";
+import { RealBook, type RealOrder } from "./realBook.js";
 
 /**
  * Compras/ventas REALES siguiendo al motor elegido, A o C (docs/features/live-trading.md). Solo actua si:
@@ -20,6 +22,11 @@ import { l2Headers, responseDetail, type ClobCreds } from "./latency.js";
  * Importe = paper x `scale` (1/5) entre `minUsd` y `maxUsd`, con tope `maxMarketUsd` por market. Orden FAK con precio
  * limite senal ± `slippage` (por defecto sin limite: 0.99 / 0.01; el importe en USDC sigue acotado). Firma local (OrderBuilder) y envio por la conexion
  * HTTP/2 caliente. La sonda de latencia sigue aparte y sigue firmada con ceros (latency.ts).
+ *
+ * Ejecucion MAKER (docs/features/live-trading.md, ADR 0022): en vez de FAK, A y C pueden dejar una orden limite post-only (mejor bid + 1
+ * tick) que se cancela a los `makerTtlMs` si no se lleno (las ventas no llenadas terminan como taker). Las ordenes vivas las gestiona
+ * `RealBook` (tope de vivas, cancelacion con reintento y alarma). Al apagar el interruptor, cambiar de market, apagar el servidor o caer el canal de usuario se
+ * cancela todo lo que haya en el libro.
  */
 
 export interface LiveTraderConfig {
@@ -49,6 +56,10 @@ export interface LiveTraderConfig {
    * 0 = sin tope. Las ventas se ejecutan siempre (omitirlas dejaria la posicion abierta).
    */
   maxSignalAgeMs?: number;
+  /** ejecucion maker de A y C: cuanto vive la orden antes de cancelarse (ms) */
+  makerTtlMs?: number;
+  /** ordenes maker vivas a la vez (tope duro) */
+  maxLiveOrders?: number;
 }
 
 const round = (v: number, d: number) => Math.round(v * 10 ** d) / 10 ** d;
@@ -164,6 +175,9 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
   private queue: Promise<void> = Promise.resolve();
   private readonly builder: OrderBuilder | null = null;
   private readonly h2: ClobH2 | null = null;
+  private execution: LiveExecution = "taker";
+  /** ordenes maker reales en reposo (null si no hay clave) */
+  private readonly book: RealBook | null = null;
   private keepAlive: NodeJS.Timeout | null = null;
   readonly disabledReason: string | null;
 
@@ -171,6 +185,8 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
     private readonly c: LiveTraderConfig,
     /** reloj de Binance */
     private readonly now: () => number,
+    /** mejor bid / ask de un token (libro de Polymarket); para la ejecucion maker de A y C */
+    private readonly quote: (token: string) => { bid: number | null; ask: number | null } = () => ({ bid: null, ask: null }),
   ) {
     super();
     const k = c.privateKey.trim();
@@ -192,6 +208,17 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
     const signer = createWalletClient({ account, chain: polygon, transport: http() });
     this.builder = new OrderBuilder(signer as never, 137, SignatureTypeV2.POLY_PROXY, c.creds.funder);
     this.h2 = new ClobH2(new URL(c.clobUrl).origin, c.timeoutMs ?? 5000);
+    this.book = new RealBook(
+      { post: (token, side, price, size) => this.postLimitOrder(token, side, price, size), cancel: (id) => this.cancelOrder(id) },
+      now,
+      c.maxLiveOrders ?? 4,
+    );
+    this.book.on("fill", (o, shares, at) => this.onBookFill(o, shares, at));
+    this.book.on("done", (o) => this.onBookDone(o));
+    this.book.on("alarm", (msg) => {
+      console.error(`[live] !!! ${msg}`);
+      if (this.armedSlug) this.disarm("una orden no se pudo cancelar");
+    });
   }
 
   get enabled(): boolean {
@@ -209,16 +236,36 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
         for (const ev of Array.isArray(m) ? m : [m]) {
           const hit = tradeEventMatch(ev);
           if (hit) this.onMatch(hit.orderId, hit.at, hit.status);
+          this.book?.onUser(ev);
           this.emit("user", ev);
         }
       });
-      this.user.on("state", () => this.emit("state", this.state()));
+      this.user.on("state", (st) => {
+        // sin canal de usuario no vemos las ejecuciones de las ordenes en reposo: se retiran y se apaga
+        if (st !== "connected" && this.book?.live().length) {
+          console.error("[live] canal de usuario caido con ordenes en el libro: se cancelan");
+          void this.book.cancelAll("canal de usuario caido");
+          if (this.armedSlug) this.disarm("canal de usuario caido");
+        }
+        this.emit("state", this.state());
+      });
       this.user.start();
     }
   }
 
-  stop(): void {
+  /** Canal de usuario conectado (sin el no se ven las ejecuciones de las ordenes en reposo). Sobrescribible en las pruebas. */
+  protected userConnected(): boolean {
+    return this.user?.state === "connected";
+  }
+
+  /** Cancela lo que haya en el libro (esperando, como mucho 3 s) y cierra las conexiones. */
+  async stop(): Promise<void> {
     if (this.keepAlive) clearInterval(this.keepAlive);
+    if (this.book?.live().length) {
+      await Promise.race([this.book.cancelAll("apagado del servidor"), new Promise((r) => setTimeout(r, 3000))]);
+      const left = this.book.live().length;
+      if (left) console.error(`[live] !!! ${left} ordenes pueden seguir en el libro tras apagar`);
+    }
     this.user?.stop();
     this.h2?.close();
   }
@@ -294,6 +341,9 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
       armedSlug: this.armedSlug,
       engine: this.engine,
       sizing: this.sizing,
+      execution: this.execution,
+      openOrders: this.book?.live().length ?? 0,
+      makerTtlMs: this.c.makerTtlMs ?? 3000,
       userStream: this.user?.state ?? "connecting",
       currentSlug: this.currentSlug,
       limits: { scale, minUsd, maxUsd, maxMarketUsd, slippage },
@@ -308,9 +358,10 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
   }
 
   /** Activa/desactiva para el market en curso (con el motor y el modo de importe elegidos). Devuelve un error legible o null. */
-  setArmed(slug: string, armed: boolean, opts: { engine?: LiveEngine; sizing?: LiveSizing } = {}): string | null {
+  setArmed(slug: string, armed: boolean, opts: { engine?: LiveEngine; sizing?: LiveSizing; execution?: LiveExecution } = {}): string | null {
     if (opts.engine === "a" || opts.engine === "c") this.engine = opts.engine;
     if (opts.sizing === "scaled" || opts.sizing === "min") this.sizing = opts.sizing;
+    if (opts.execution === "taker" || opts.execution === "maker") this.execution = opts.execution;
     if (!armed) {
       if (this.armedSlug) this.disarm("apagado por el usuario");
       else this.emit("state", this.state());
@@ -323,7 +374,7 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
       this.position = EMPTY_POS();
       this.spentUsd = 0;
       this.trades.length = 0;
-      console.log(`[live] ACTIVADO en ${slug} (motor ${this.engine.toUpperCase()}, importe ${this.sizing})`);
+      console.log(`[live] ACTIVADO en ${slug} (motor ${this.engine.toUpperCase()}, importe ${this.sizing}, ejecucion ${this.execution})`);
     }
     this.emit("state", this.state());
     return null;
@@ -332,6 +383,8 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
   private disarm(why: string) {
     console.log(`[live] desactivado (${why}) en ${this.armedSlug}`);
     this.armedSlug = null;
+    // nada de ordenes en el libro sin interruptor
+    void this.book?.cancelAll(why);
     this.emit("state", this.state());
   }
 
@@ -340,6 +393,8 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
     const slug = current?.slug ?? null;
     if (slug === this.currentSlug) return;
     this.currentSlug = slug;
+    // las ordenes en reposo del market que termino se retiran siempre (esten o no activadas)
+    void this.book?.cancelAll("termino el market");
     if (this.armedSlug && this.armedSlug !== slug) this.disarm("termino el market");
     else this.emit("state", this.state());
   }
@@ -366,14 +421,138 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
       this.earlyConfirms.delete(t.orderId);
     }
     this.trades.push(t);
-    if (this.trades.length > 50) this.trades.shift();
+    if (this.trades.length > 100) this.trades.shift();
     const parts = `${t.action} ${t.side} senal ${t.signalPrice} -> ${t.status}${t.avgPrice !== null ? ` a ${t.avgPrice}` : ""}${t.latencyMs !== null ? ` en ${t.latencyMs} ms` : ""}${t.detail ? ` (${t.detail})` : ""}`;
     console.log(`[live] ${parts}`);
     this.emit("trade", t);
     this.emit("state", this.state());
   }
 
-  private async execute(s: PmSignal, market: PmMarket, engine: LiveEngine, decidedAt: number | null = null): Promise<void> {
+  // ───────────── ejecucion maker (docs/features/live-trading.md) ─────────────
+
+  /** Importe y tokens que reservan las ordenes vivas (no se pueden gastar / vender dos veces) */
+  private reserved(): { usd: number; shares: Record<PmSide, number> } {
+    const shares = { up: 0, down: 0 };
+    let usd = 0;
+    for (const o of this.book?.live() ?? []) {
+      const rem = this.book!.remaining(o);
+      if (o.action === "buy") usd += rem * o.price;
+      else shares[o.side] += rem;
+    }
+    return { usd, shares };
+  }
+
+  private tradeFor(key: string): LiveTrade | undefined {
+    return this.trades.find((x) => x.signalId === key);
+  }
+
+  private touch(t: LiveTrade) {
+    this.emit("trade", { ...t });
+    this.emit("state", this.state());
+  }
+
+  /** Ejecucion (incremento) de una orden maker: posicion, gasto y la operacion que ve la web. */
+  private onBookFill(o: RealOrder, shares: number, at: number) {
+    const pos = this.position[o.side];
+    if (o.action === "buy") {
+      pos.shares = round(pos.shares + shares, 6);
+      pos.costUsd = round(pos.costUsd + shares * o.price, 6);
+      this.spentUsd += shares * o.price;
+    } else {
+      const frac = pos.shares > 0 ? Math.min(1, shares / pos.shares) : 1;
+      pos.costUsd = round(pos.costUsd * (1 - frac), 6);
+      pos.shares = round(Math.max(0, pos.shares - shares), 6);
+    }
+    const t = this.tradeFor(o.key);
+    if (!t) return;
+    t.filledShares = round(t.filledShares + shares, 6);
+    t.filledUsd = round(t.filledUsd + shares * o.price, 6);
+    t.avgPrice = round(t.filledUsd / t.filledShares, 6);
+    t.slippage = round(o.action === "buy" ? t.avgPrice - t.signalPrice : t.signalPrice - t.avgPrice, 6);
+    // llegada del evento (reloj de Binance): una orden maker no trae la hora de Polymarket de su ejecucion
+    t.matchedAt ??= at;
+    t.status = "matched";
+    console.log(`[live] maker ${o.action} ${o.side} ${shares} a ${o.price} (ejecutado ${t.filledShares}/${o.size})`);
+    this.touch(t);
+  }
+
+  /** La orden maker termino: llena, cancelada sin ejecutarse, rechazada o con error. */
+  private onBookDone(o: RealOrder) {
+    const t = this.tradeFor(o.key);
+    if (!t) return;
+    t.orderId = o.id;
+    if (o.result === "rejected") {
+      t.status = "rejected";
+      t.detail = o.error;
+    } else if (o.result === "error") {
+      t.status = "error";
+      t.detail = o.error;
+    } else {
+      if (t.filledShares <= 0) t.status = "unmatched";
+      t.detail = o.cancelReason ? `${o.result === "filled" ? "llena" : "cancelada"}: ${o.cancelReason}` : o.result === "filled" ? "llena" : t.detail;
+    }
+    console.log(`[live] maker ${o.action} ${o.side} ${o.size} a ${o.price} -> ${t.status}${t.detail ? ` (${t.detail})` : ""}`);
+    this.touch(t);
+    if (o.error && (o.result === "rejected" || o.result === "error")) console.error(`[live] maker rechazada: ${o.error}`);
+  }
+
+  /** Coloca una orden maker y la anota como operacion (en reposo hasta que se ejecute o se cancele). */
+  private async placeMaker(base: LiveTrade, token: string, size: number): Promise<RealOrder> {
+    base.orderType = "maker";
+    base.status = "resting";
+    base.requestedUsd = base.action === "buy" ? round(size * base.limitPrice, 2) : null;
+    base.requestedShares = base.action === "sell" ? size : null;
+    this.record(base);
+    const o = await this.book!.place(base.signalId, token, base.side, base.action, base.limitPrice, size);
+    base.sentAt = o.sentAt;
+    base.respondedAt = o.respondedAt;
+    base.latencyMs = o.postMs === null ? null : round(o.postMs, 1);
+    base.signMs = o.signMs;
+    base.orderId = o.id;
+    this.touch(base);
+    return o;
+  }
+
+  /**
+   * Senal de A o C en modo maker: compra = post-only a mejor bid + 1 tick, cancelada a los `makerTtlMs`; venta = post-only a mejor ask
+   * - 1 tick (primero se retira la compra en reposo de ese lado) y, si no se lleno en `makerTtlMs`, el resto sale como taker.
+   */
+  private async executeMaker(s: PmSignal, market: PmMarket, engine: LiveEngine, base: LiveTrade, token: string): Promise<void> {
+    if (!this.book) return;
+    if (!this.userConnected()) return this.record({ ...base, detail: "canal de usuario desconectado: sin el no se ven las ejecuciones" });
+    const ttl = this.c.makerTtlMs ?? 3000;
+    const q = this.quote(token);
+    const price = makerPrice(s.action, q.bid, q.ask, this.c.tick);
+    if (price === null) return this.record({ ...base, detail: "sin libro util para una orden maker" });
+    base.limitPrice = price;
+    if (s.action === "buy") {
+      const usd = realBuyUsd(this.sizing === "min" ? 0 : s.amount, price, this.c, this.c.maxMarketUsd - this.spentUsd - this.reserved().usd);
+      if (usd === null) return this.record({ ...base, detail: `fuera de limites (gastado ${round(this.spentUsd, 2)} de ${this.c.maxMarketUsd} USDC en el market)` });
+      const o = await this.placeMaker(base, token, Math.ceil(round((usd / price) * 100, 6)) / 100);
+      // no se espera: la cola sigue; la cancelacion a los `ttl` ms la hace un temporizador
+      if (o.state !== "done") setTimeout(() => void this.book?.cancel(s.id, "ttl"), ttl).unref();
+      return;
+    }
+    // venta: primero fuera la compra en reposo de ese lado
+    for (const o of this.book.live()) {
+      if (o.side !== s.side || o.action !== "buy") continue;
+      await this.book.cancel(o.key, "senal de venta");
+      await this.book.waitDone(o.key, 2000);
+    }
+    const held = Math.floor((this.position[s.side].shares - this.reserved().shares[s.side]) * 100) / 100;
+    if (held <= 0) return this.record({ ...base, detail: "sin tokens reales de ese lado que vender" });
+    if (held >= this.c.minShares) {
+      const o = await this.placeMaker(base, token, held);
+      if (o.state !== "done") {
+        setTimeout(() => void this.book?.cancel(s.id, "ttl"), ttl).unref();
+        await this.book.waitDone(s.id, ttl + 4000);
+      }
+    }
+    // lo que no se vendio como maker sale ya como taker (la senal de venta dice que mantener vale menos)
+    if (Math.floor(this.position[s.side].shares * 100) / 100 > 0) await this.execute({ ...s, id: `${s.id}:taker` }, market, engine, base.decidedAt, true);
+  }
+
+  private async execute(s: PmSignal, market: PmMarket, engine: LiveEngine, decidedAt: number | null = null, forceTaker = false): Promise<void> {
     if (!this.builder || !this.h2 || this.armedSlug !== s.slug) return;
     const startedAt = this.now();
     const token = s.side === "up" ? market.upToken : market.downToken;
@@ -411,11 +590,12 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
     const maxAge = this.c.maxSignalAgeMs ?? 0;
     if (s.action === "buy" && maxAge > 0 && startedAt - s.time > maxAge)
       return this.record({ ...base, detail: `senal tardia: ${Math.round(startedAt - s.time)} ms > ${maxAge} ms (PM_LIVE_MAX_SIGNAL_AGE_MS)` });
+    if (this.execution === "maker" && !forceTaker) return this.executeMaker(s, market, engine, base, token);
 
     let amount: number;
     if (s.action === "buy") {
       // minimo: paper 0 -> realBuyUsd lo sube al minimo de Polymarket
-      const usd = realBuyUsd(this.sizing === "min" ? 0 : s.amount, s.price, this.c, this.c.maxMarketUsd - this.spentUsd);
+      const usd = realBuyUsd(this.sizing === "min" ? 0 : s.amount, s.price, this.c, this.c.maxMarketUsd - this.spentUsd - this.reserved().usd);
       if (usd === null) return this.record({ ...base, detail: `fuera de limites (gastado ${round(this.spentUsd, 2)} de ${this.c.maxMarketUsd} USDC en el market)` });
       base.requestedUsd = usd;
       amount = usd;

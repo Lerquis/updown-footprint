@@ -23,15 +23,16 @@ El servidor es el **único consumidor** de datos de mercado y el **único dueño
 | `AggTradeClient` (`server/src/binance`) | Conexión upstream, normalización, reconexión exponencial, estado `connecting/connected/reconnecting` |
 | `backfillTrades` (`server/src/binance`) | Al arrancar descarga `RETENTION_MS` de aggTrades por REST; luego se solapa con el vivo (dedupe por id) |
 | `DepthClient` (`server/src/binance`) | Sincroniza el `OrderBook` local (snapshot REST + diffs, resync si hay hueco). [ADR 0004](../decisions/0004-libro-local-y-heatmap.md) |
-| `TradeBuffer`, `OrderBook`, `DepthHistory` (`server/src/store`) | Memoria: trades por tiempo, libro por nivel, columnas del heatmap |
+| `TradeBuffer`, `OrderBook`, `DepthHistory`/`SeriesHistory` (`server/src/store`) | Memoria: trades por tiempo, libro por nivel, columnas del heatmap y muestras del OBI |
+| `computeObi`, `ObiAggregator` (`server/src/analysis/obi.ts`) | OBI por diff del libro → una muestra por segundo → `/ws/obi` y tabla `obi_samples` (solo informativo, [obi.md](../features/obi.md)) |
 | `OrderflowEngine` (`server/src/analysis/engine.ts`) | Trades → barras footprint, CVD por segundo, detección de señales al cerrar cada barra |
 | `PolymarketTracker` (`server/src/polymarket/tracker.ts`) | Rota el market de 5 min con el reloj de Binance, muestrea Chainlink y los precios de los tokens Up/Down cada segundo y archiva cada market terminado con su footprint/CVD/señales |
 | `detectors.ts` | Funciones puras: desequilibrios, apilados, absorción, agotamiento, divergencia de CVD |
 | `SignalEngine` (`server/src/polymarket/strategy.ts`) + `model.ts` | Probabilidad de Up (precio, price to beat, tiempo, volatilidad, flujo) → señales de compra/venta con EV neto de comisión; ver [signal-engine](../features/signal-engine.md) |
-| `TimedEngine` ×2 + `PmFeed` (`polymarket/timedEngine.ts`) | Motores A (T+0, en vivo) y C (T+150 ms, "a fecha"): misma regla, cronometrados con el reloj de Binance; sus muestras y operaciones van al tracker (se guardan) y su registro a `/ws/engines` ([engines](../features/engines.md)) |
+| `TimedEngine` ×4 + `PmFeed` (`polymarket/timedEngine.ts`) | Motores A (T+0, en vivo) y C (T+150 ms, "a fecha"): misma regla, cronometrados con el reloj de Binance. O y R (T+150 ms, solo papel): la misma regla con el OBI como único flujo (O) o sin flujo (control R, [obi-engine](../features/obi-engine.md)); sus muestras y operaciones van al tracker (se guardan) y su registro a `/ws/engines` ([engines](../features/engines.md)) |
 | `createPredictVenue` (`server/src/predict/venue.ts`) | **Desactivado (comentado).** Predict.fun, una pila por fuente: la misma de Polymarket (tracker, motores A/C/D/E en papel, base, canales) con adaptadores de Predict (`PredictMarketApi` por REST con API key, `PredictBook` y precio Chainlink puntual por su WS público) y motores sin TWAP → `/ws/predict`, `/ws/predict-engines`, `/api/predict/markets` ([predict-markets](../features/predict-markets.md)) |
 | `LatencyMonitor` (`polymarket/latency.ts`) + `ClobH2` (`clobConnection.ts`) | Conexión HTTP/2 caliente al CLOB ([ADR 0012](../decisions/0012-conexion-http2-caliente-al-clob.md)). Cada 15 s mide (nunca opera) la latencia al CLOB de Polymarket: conexión nueva, ping, libro, GET autenticado L2 y `POST /order` con una orden completa firmada con ceros (rechazada al verificar la firma) → `/ws/latency` ([latency](../features/latency.md)) |
-| `LiveTrader` (`polymarket/liveTrader.ts`) | Compras/ventas reales del motor elegido (A o C) con el interruptor activado: firma local + `POST /order` por HTTP/2 → `/ws/trading` ([live-trading](../features/live-trading.md)) |
+| `LiveTrader` (`polymarket/liveTrader.ts`) | Compras/ventas reales del motor elegido (A o C) con el interruptor activado: firma local + `POST /order` por HTTP/2, taker (FAK) o maker (post-only en reposo, con `RealBook`) → `/ws/trading` ([live-trading](../features/live-trading.md)) |
 | `MarketStore` (`polymarket/store.ts`) + `rebuild.ts` | SQLite (`node:sqlite`): markets resueltos y completos, más todos los aggTrades y las columnas del heatmap en continuo; `rebuildOrderflow` rehace footprint/CVD/señales |
 | `DbBackup` (`backup/`) | Copia periódica de la base a S3/R2 y restauración al arrancar sin base ([deployment.md](../guides/deployment.md)) |
 | `AnalysisMonitor` + `scenarios.ts` | Tendencias de precio/CVD + señales recientes → escenarios activos, score y sesgo |
@@ -40,10 +41,10 @@ El servidor es el **único consumidor** de datos de mercado y el **único dueño
 | `index.ts` | Composición: Chainlink y `LatencyMonitor` compartidos, una fuente por mercado, HTTP (`/health`, `/api/compare`, `/api/replays` y la API de cada fuente), enrutado de upgrade por fuente, check de Origin |
 | `compare.ts` (`polymarket/`) | Comparativa spot vs futures por motor: adelanto y precio de la primera entrada, P&L |
 | `useWsChannel` (`web/lib`) | Conexión WS genérica con reconexión; la usan todos los hooks. Añade la fuente elegida (`lib/source.tsx`, `SourceProvider`) a la ruta |
-| `useAggTrades`, `useDepth`, `useOrderflow`, `useAnalysis` (`web/lib`) | Estado de cada canal (poda por `retentionMs`) |
+| `useAggTrades`, `useDepth`, `useObi`, `useOrderflow`, `useAnalysis` (`web/lib`) | Estado de cada canal (poda por `retentionMs`) |
 | `exchangeClock` (`web/lib`) | Estimación del reloj de Binance en el navegador |
 | `ChartView` + `chartInteractions` (`web/lib`) | Zoom/desplazamiento compartido por la gráfica de precio y la de CVD |
-| `BookmapChart`, `CvdChart` (`web/components`) | Canvas: heatmap + burbujas + señales; CVD con divergencias |
+| `BookmapChart`, `CvdChart`, `ObiChart` (`web/components`) | Canvas: heatmap + burbujas + señales; CVD con divergencias; OBI (mismo eje de tiempo) |
 | `AnalysisPanel` (sin uso en el dashboard), `FootprintPanel`, `FlowGuide` | Monitor de escenarios, tabla/escalera footprint, guía |
 | `components/ui` | Componentes shadcn/ui ([ADR 0003](../decisions/0003-shadcn-ui-tailwind.md)) |
 | `@updown/protocol` | Tipos, constantes y catálogo `SCENARIOS` del contrato |

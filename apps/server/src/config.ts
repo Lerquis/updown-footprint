@@ -167,6 +167,10 @@ export const config = {
     userWsUrl: process.env.PM_USER_WS_URL ?? "wss://ws-subscriptions-clob.polymarket.com/ws/user",
     /** compra omitida si al empezar a ejecutarla la senal tiene mas de estos ms (event loop atrasado). 0 = sin tope */
     maxSignalAgeMs: num(process.env.PM_LIVE_MAX_SIGNAL_AGE_MS, 0),
+    /** ejecucion maker de A y C: la orden se cancela a los ms si no se lleno (las ventas no llenadas salen como taker) */
+    makerTtlMs: num(process.env.PM_LIVE_MAKER_TTL_MS, 3000),
+    /** ordenes maker reales vivas a la vez (tope duro) */
+    maxLiveOrders: num(process.env.PM_LIVE_MAX_ORDERS, 4),
   },
   /**
    * Check maker (docs/features/latency.md): ordenes maker REALES (post-only a mejor bid + 1 tick) que siguen las senales del motor
@@ -257,10 +261,26 @@ export const config = {
   /**
    * Motores A y C (docs/features/engines.md): deciden cada segundo de Binance + este retraso (ms).
    * A con lo ultimo recibido (lo antes posible); C con datos "a fecha" del segundo. (El motor B, +300 ms, se elimino.)
+   * O y R (motor de prueba del OBI y su control, docs/features/obi-engine.md): como C, para compararlos de tu a tu.
    */
   pmEngineDelayMs: {
     a: num(process.env.PM_ENGINE_A_DELAY_MS, 0),
     c: num(process.env.PM_ENGINE_C_DELAY_MS, 150),
+    o: num(process.env.PM_ENGINE_O_DELAY_MS, 150),
+    r: num(process.env.PM_ENGINE_R_DELAY_MS, 150),
+  },
+  /**
+   * Motor O (OBI, docs/features/obi-engine.md, ADR 0024): como el OBI se convierte en el "flujo" que mueve la probabilidad.
+   * `enabled` apaga O y R. `metric`: una de OBI_METRICS (l1, top5, b2, b10, w). `windowS`: media de los ultimos segundos.
+   * `full`: OBI con el que el flujo vale 1 (con la mitad vale 0,5; se corta en +-1).
+   */
+  pmObi: {
+    enabled: bool(process.env.PM_O_ENABLED, true),
+    metric: process.env.PM_O_METRIC ?? "top5",
+    windowS: num(process.env.PM_O_WINDOW_S, 5),
+    full: num(process.env.PM_O_FULL, 0.5),
+    /** cuanto desplaza el OBI la media (el `flowGain` de A y C, 0,3, esta calibrado para el footprint y con el OBI casi no se nota); solo O */
+    gain: num(process.env.PM_O_GAIN, 1),
   },
   // ── Predict.fun (rondas BTC Up/Down 5m, docs/features/predict-markets.md) ──
   predict: {

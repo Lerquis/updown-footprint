@@ -1,12 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { ASSETS, type CompareEngineMarket, type CompareEngineTotals, type MarketAsset, type PmEngineId } from "@updown/protocol";
+import { type CompareEngineMarket, type CompareEngineTotals, type MarketAsset, type PmEngineId } from "@updown/protocol";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ENGINE_IDS, ENGINE_LABEL } from "@/lib/engines";
 import { useCompare } from "@/lib/useCompare";
 import { cn } from "@/lib/utils";
-import { ASSET_INFO } from "@/lib/source";
+import { ACTIVE_ASSETS, ASSET_INFO } from "@/lib/source";
 import { AppHeader } from "./AppHeader";
 import { Panel } from "./Panel";
 import { Segmented } from "./Segmented";
@@ -110,7 +110,7 @@ export function CompareView({ initialAsset }: { initialAsset: MarketAsset }) {
             <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Comparativa spot vs futures</h1>
             <p className="mt-1 text-sm text-muted-foreground">{ASSET_INFO[asset].name}: los mismos motores con Binance spot y con futures, en los mismos markets.</p>
           </div>
-          <Segmented label="Activo" value={asset} onChange={setAsset} options={ASSETS.map((a) => ({ value: a, label: ASSET_INFO[a].ticker }))} />
+          <Segmented label="Activo" value={asset} onChange={setAsset} options={ACTIVE_ASSETS.map((a) => ({ value: a, label: ASSET_INFO[a].ticker }))} />
         </div>
 
       <Panel

@@ -2,6 +2,8 @@
 
 **Estado**: implementada · 2026-11-25 · Decisiones: [ADR 0010](../decisions/0010-motor-sincronizado.md), [ADR 0011](../decisions/0011-tres-motores-guardados-y-base-v2.md), [ADR 0015](../decisions/0015-motores-predictivo-y-maker.md) (se elimina B, +300 ms, porque daba casi lo mismo que C), [ADR 0020](../decisions/0020-eliminar-motores-d-y-e.md) (se eliminan D y E)
 
+> **Motores O y R:** desde el 1 dic hay dos motores de prueba más (el OBI y su control), solo de papel y con las mismas reglas que C ([obi-engine](obi-engine.md)). El motor M (maker) se eliminó ([ADR 0024](../decisions/0024-eliminar-motor-m-y-motor-o-obi.md)); aquí solo A y C.
+
 ## Por qué
 Dos servidores (PC y Railway) con los mismos datos daban operaciones distintas en el mismo market. El motor original decidía con una "foto" por segundo sacada en un instante arbitrario del reloj interno de cada servidor (p. ej. x,47 s y x,66 s). El libro de Polymarket cambia muchas veces por segundo, y una diferencia de un tick bastaba para que uno vendiera y el otro no. Ese motor original se conserva en la rama `v1-personal-pc-overpowered`.
 

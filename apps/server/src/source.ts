@@ -10,6 +10,10 @@ import {
   type EnginesServerMessage,
   type LatencyServerMessage,
   type MakerProbeRequest,
+  OBI_METRICS,
+  type ObiHistoryResponse,
+  type ObiSample,
+  type ObiServerMessage,
   type MarketAsset,
   type MarketSource,
   type OrderflowServerMessage,
@@ -36,7 +40,8 @@ import { DEFAULT_DETECTOR } from "./analysis/detectors.js";
 import { AnalysisMonitor, DEFAULT_MONITOR } from "./analysis/monitor.js";
 import { TradeBuffer } from "./store/tradeBuffer.js";
 import { OrderBook } from "./store/orderBook.js";
-import { DepthHistory } from "./store/depthHistory.js";
+import { DepthHistory, SeriesHistory } from "./store/depthHistory.js";
+import { computeObi, obiScore, ObiAggregator } from "./analysis/obi.js";
 import { Channel } from "./ws/channel.js";
 import { ExchangeClock } from "./clock.js";
 import { HttpPolymarketApi } from "./polymarket/api.js";
@@ -45,7 +50,7 @@ import type { ChainlinkClient } from "./polymarket/chainlinkClient.js";
 import type { ChainlinkTwapClient } from "./polymarket/chainlinkTwapClient.js";
 import { PolymarketTracker, slotStart } from "./polymarket/tracker.js";
 import { ENGINE_VERSION, MarketStore } from "./polymarket/store.js";
-import { serverStrategy } from "./polymarket/serverStrategy.js";
+import { serverObi, serverStrategy } from "./polymarket/serverStrategy.js";
 import { PmBooks } from "./polymarket/pmBook.js";
 import { DbBackup, type BackupConfig } from "./backup/backup.js";
 import { PmFeed, scheduleEngine, TimedEngine } from "./polymarket/timedEngine.js";
@@ -133,9 +138,10 @@ export function sourceLabel(asset: MarketAsset, source: MarketSource): string {
   return [asset === "btc" ? null : asset, source === "spot" ? null : source].filter(Boolean).join("-");
 }
 
-const TIMED_IDS = ["a", "c"] as const;
+/** a, c: motores de siempre · o, r: motor de prueba del OBI y su control (docs/features/obi-engine.md); solo papel */
+const TIMED_IDS = ["a", "c", "o", "r"] as const;
 type TimedId = (typeof TIMED_IDS)[number];
-const ENGINE_IDS: PmEngineId[] = ["a", "c"];
+const ENGINE_IDS: PmEngineId[] = ["a", "c", "o", "r"];
 
 export type Source = Awaited<ReturnType<typeof createSource>>;
 
@@ -159,6 +165,8 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
   const book = new OrderBook();
   const depthHistory = new DepthHistory(config.depthHistory);
   const depthClient = new DepthClient(opts.depthWsUrl, opts.restUrl, mk.symbol, book, opts.depthSnapshotLimit, opts.depthMode, tag("depth"));
+  // OBI (docs/features/obi.md): una muestra por segundo, solo para ver y guardar; ningun motor la lee.
+  const obiHistory = new SeriesHistory<ObiSample>(Math.ceil(config.retentionMs / 1000));
 
   const engine = new OrderflowEngine({
     barMs: config.barMs,
@@ -234,14 +242,19 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
 
   const strategy = serverStrategy();
   const timedThresholds: PmEngineThresholds = { minEdge: strategy.minEdge, exitMargin: strategy.exitMargin, maxSpread: strategy.maxSpread, warmupS: strategy.warmupS, noEntryS: strategy.noEntryS };
-  const engineInfo: PmEngineInfo[] = [
-    ...TIMED_IDS.map((id) => ({ id, mode: id === "a" ? ("live" as const) : ("asOf" as const), delayMs: config.pmEngineDelayMs[id], thresholds: timedThresholds })),
-  ];
+  const obiCfg = serverObi();
+  /** estrategia del motor O: la misma que la de A y C, con su propia ganancia de flujo (el flujo de O es el OBI) */
+  const strategyO = { ...strategy, model: { ...strategy.model, flowGain: config.pmObi.gain } };
+  /** motores que corren (O y R se apagan con PM_O_ENABLED=false) */
+  const timedIds = TIMED_IDS.filter((id) => config.pmObi.enabled || (id !== "o" && id !== "r"));
+  const engineInfo: PmEngineInfo[] = timedIds.map((id) => ({ id, kind: "taker" as const, mode: id === "a" ? ("live" as const) : ("asOf" as const), delayMs: config.pmEngineDelayMs[id], thresholds: timedThresholds }));
   /** Parametros con los que se genera cada market guardado (para reproducirlo) */
   const engineParams = {
     source: opts.id,
     asset: opts.asset,
     strategy,
+    /** motor O (OBI): como se convierte el OBI en flujo, para reproducir el market */
+    obi: config.pmObi.enabled ? { ...obiCfg, gain: config.pmObi.gain } : null,
     engines: engineInfo,
     detector: { tick: mk.footprintTick, barMs: config.barMs, imbalanceRatio: config.imbalanceRatio, imbalanceMinVol: mk.imbalanceMinVol, imbalanceMinStack: config.imbalanceMinStack },
     depth: { step: mk.depthStep, rangePct: config.depthRangePct, intervalMs: config.depthIntervalMs },
@@ -261,13 +274,15 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
     },
   );
   tracker.restore(marketStore.recent(config.pmHistory));
-  // Motores A y C: mismas reglas; deciden cada segundo de Binance (+ su retraso). A con lo ultimo recibido, C "a fecha".
+  // Motores A, C, O y R: mismas reglas; deciden cada segundo de Binance (+ su retraso). A con lo ultimo recibido, los demas "a fecha".
+  // O y R cambian solo el "flujo" que mueve la probabilidad: O = el OBI (obiScore), R = 0 (control: solo distancia y tiempo).
   const feed = new PmFeed();
   const decisionsMax = Math.ceil(config.pmMarketMs / 1000) + 10;
+  const flowOf = (id: TimedId): ((T: number) => number) | undefined => (id === "o" ? (T) => obiScore(obiHistory.view(), T, obiCfg) : id === "r" ? () => 0 : undefined);
   const engines3 = Object.fromEntries(
     TIMED_IDS.map((id) => [
       id,
-      new TimedEngine({ id, mode: id === "a" ? "live" : "asOf", delayMs: config.pmEngineDelayMs[id], strategy, retentionMs: config.retentionMs, decisionsMax }, feed),
+      new TimedEngine({ id, mode: id === "a" ? "live" : "asOf", delayMs: config.pmEngineDelayMs[id], strategy: id === "o" ? strategyO : strategy, retentionMs: config.retentionMs, decisionsMax, flow: flowOf(id) }, feed),
     ]),
   ) as Record<TimedId, TimedEngine>;
   // Libro L2 de los tokens de Polymarket (lo usa el check maker)
@@ -314,6 +329,25 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
     columns: depthHistory.snapshot(),
     upstream: depthClient.state,
   }));
+  const obi = new Channel<ObiServerMessage>(() => ({
+    type: "snapshot",
+    symbol: SYMBOL,
+    metrics: OBI_METRICS,
+    retentionMs: config.retentionMs,
+    samples: obiHistory.snapshot(),
+    upstream: depthClient.state,
+  }));
+  const obiAgg = new ObiAggregator((s) => {
+    obiHistory.push(s);
+    marketStore.addObi(s);
+    obi.broadcast({ type: "sample", sample: s });
+  });
+  // en cada diff del libro (~100 ms); la lectura es un solo recorrido del libro, medido por si algun dia atrasa el event loop
+  depthClient.on("update", (time) => {
+    const sides = book.sides();
+    const r = perf.timed(tag("obi"), () => computeObi(sides.bids, sides.asks));
+    if (r) obiAgg.push(time, r);
+  });
   const orderflow = new Channel<OrderflowServerMessage>(() => ({
     type: "snapshot",
     symbol: SYMBOL,
@@ -371,6 +405,8 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
     trades: tracker.trades.slice(),
     engines: {
       c: { points: tracker.live("c").points.slice(), trades: tracker.live("c").trades.slice() },
+      o: { points: tracker.live("o").points.slice(), trades: tracker.live("o").trades.slice() },
+      r: { points: tracker.live("r").points.slice(), trades: tracker.live("r").trades.slice() },
     },
     history: tracker.history.map(withStrength),
     historyMax: config.pmHistory,
@@ -394,6 +430,11 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
       ...config.live,
     },
     () => clock.now(),
+    (token) => {
+      const b = books.has(token) ? books.get(token) : null;
+      const q = b && b.time > 0 ? { bid: b.bestBid(), ask: b.bestAsk() } : feed.quote(token, Infinity);
+      return { bid: q?.bid ?? null, ask: q?.ask ?? null };
+    },
   );
   console.log(`[${tag("live")}] compras reales: ${liveTrader.enabled ? "disponibles (interruptor apagado)" : `desactivadas (${liveTrader.disabledReason})`}`);
   const trading = new Channel<TradingServerMessage>(() => ({ type: "snapshot", state: liveTrader.state(), trades: liveTrader.trades.slice() }));
@@ -439,7 +480,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
     buffer.push(t);
     marketStore.addTrade(t);
     engine.ingest(t);
-    for (const id of TIMED_IDS) engines3[id].addTrade(t);
+    for (const id of timedIds) engines3[id].addTrade(t);
     // [PREDICT desactivado] predict?.addTrade(t);
     if (ready) aggTrades.broadcast({ type: "trade", trade: t });
   };
@@ -455,7 +496,10 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
     orderflow.broadcast(msg);
     analysis.broadcast(msg);
   });
-  depthClient.on("state", (s) => depth.broadcast({ type: "status", upstream: s }));
+  depthClient.on("state", (s) => {
+    depth.broadcast({ type: "status", upstream: s });
+    obi.broadcast({ type: "status", upstream: s });
+  });
 
   chainlink.on("price", (p) => feed.onChainlink(p.time, p.value));
   // sin marca de tiempo de Polymarket, se usa la hora de llegada (reloj de Binance estimado)
@@ -466,10 +510,11 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
     books.get(l.token).set(l.side, l.price, l.size, l.time ?? clock.now());
     makerProbe.onLevel(l.token, l.side, l.price, l.size);
   });
-  for (const id of TIMED_IDS) {
+  for (const id of timedIds) {
     engines3[id].on("step", (st) => {
       tracker.addStep(id, st.slug, st.point, st.signals);
-      if (st.signals.length) {
+      // las compras reales y el check maker solo siguen a A y C; O y R son de papel
+      if (st.signals.length && (id === "a" || id === "c")) {
         liveTrader.onSignals(id, st.signals, tracker.current, clock.now());
         makerProbe.onSignals(id, st.signals, tracker.current);
       }
@@ -528,6 +573,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
   const channels = new Map<string, Channel<unknown>>([
     [CHANNELS.aggTrades, aggTrades as Channel<unknown>],
     [CHANNELS.depth, depth as Channel<unknown>],
+    [CHANNELS.obi, obi as Channel<unknown>],
     [CHANNELS.orderflow, orderflow as Channel<unknown>],
     [CHANNELS.analysis, analysis as Channel<unknown>],
     [CHANNELS.polymarket, polymarket as Channel<unknown>],
@@ -613,7 +659,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
       // Interruptor de compras reales (motor A o C de esta fuente, market en curso). Protegido con TRADING_PASSWORD.
       if (path === "/api/trading/arm") {
         passwordPost<TradingArmRequest>(req, res, 4096, "live", (body, reply) => {
-          const err = liveTrader.setArmed(String(body.slug ?? ""), body.armed === true, { engine: body.engine, sizing: body.sizing });
+          const err = liveTrader.setArmed(String(body.slug ?? ""), body.armed === true, { engine: body.engine, sizing: body.sizing, execution: body.execution });
           reply(err ? 409 : 200, err ? { error: err, state: liveTrader.state() } : { state: liveTrader.state() });
         });
         return true;
@@ -624,6 +670,17 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
           const err = makerProbe.setEnabled(body.enabled === true, body.engine);
           reply(err ? 409 : 200, err ? { error: err, state: makerProbe.state() } : { state: makerProbe.state() });
         });
+        return true;
+      }
+      if (path === "/api/obi" && req.method === "GET") {
+        // OBI guardado (una muestra por segundo): ?from=&to= en ms del reloj de Binance (to exclusivo); por defecto la ultima hora, maximo 6 h
+        const q = url.searchParams;
+        const num = (k: string) => (q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : undefined);
+        const to = num("to") ?? (obiHistory.snapshot().at(-1)?.time ?? 0) + 1000;
+        const from = Math.max(num("from") ?? to - 3600_000, to - 6 * 3600_000);
+        const body: ObiHistoryResponse = { symbol: SYMBOL, metrics: OBI_METRICS, samples: marketStore.obiBetween(from, to) };
+        res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": config.allowedOrigin || "*" });
+        res.end(JSON.stringify(body));
         return true;
       }
       if (path === "/api/markets" && req.method === "GET") {
@@ -672,7 +729,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
         predict: { enabled: false },
         depth: { upstream: depthClient.state },
         db: dbInfo(),
-        live: { enabled: liveTrader.enabled, armedSlug: liveTrader.state().armedSlug },
+        live: { enabled: liveTrader.enabled, armedSlug: liveTrader.state().armedSlug, openOrders: liveTrader.state().openOrders ?? 0 },
       };
     },
 
@@ -706,7 +763,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
 
       // Cada motor da un paso por segundo de Binance, en el segundo + su retraso (igual en todos los servidores, no segun su reloj
       // interno). El tracker (rotacion del market, libro, archivo) se mueve justo antes del paso del motor A.
-      for (const id of TIMED_IDS)
+      for (const id of timedIds)
         stopEngines.push(
           scheduleEngine(
             engines3[id],
@@ -777,7 +834,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
       step("binance", () => upstream.stop());
       step("depth", () => depthClient.stop());
       await makerProbe.stop().catch(() => undefined);
-      step("live", () => liveTrader.stop());
+      await liveTrader.stop().catch((e) => console.error(`[shutdown] ${tag("live")}: ${e instanceof Error ? e.message : e}`));
       step("tracker", () => tracker.stop());
       // [PREDICT desactivado] step("predict", () => predict?.stop());
       step("backup timer", () => dbBackup?.stop());

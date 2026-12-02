@@ -40,6 +40,8 @@ export function bridgesDiff(mode: DepthMode, d: Pick<RawDepthDiff, "U" | "u" | "
 
 export interface DepthClientEvents {
   state: [UpstreamState];
+  /** el libro acaba de cambiar con un diff (reloj de Binance del diff); ~cada 100 ms */
+  update: [time: number];
 }
 
 /**
@@ -164,5 +166,6 @@ export class DepthClient extends EventEmitter<DepthClientEvents> {
     this.prevU = d.u;
     this.lastEventTime = d.E;
     this.book.apply({ bids: d.b, asks: d.a });
+    this.emit("update", d.E);
   }
 }

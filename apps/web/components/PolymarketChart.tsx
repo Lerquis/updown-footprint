@@ -6,6 +6,7 @@ import {
   type CvdPoint,
   type FootprintBar,
   type LiveTrade,
+  type ObiSample,
   type OrderflowSignal,
   type PmEngineId,
   type PmMarket,
@@ -47,6 +48,11 @@ interface Props {
   strength?: PmStrengthSet | null;
   /** tokens de la referencia (BTC) en la ventana del market: una seccion por variante SS, con sus bandas */
   reference?: PmRef | null;
+  /**
+   * OBI del market (una muestra por segundo): una seccion justo debajo del precio de los tokens. null = sin la seccion.
+   * `metric` = posicion de la metrica en cada muestra; `stat` = valor del segundo que se dibuja.
+   */
+  obi?: { samples: ObiSample[]; metric: number; stat: "last" | "mean"; label: string } | null;
 }
 
 const PAD_L = 8;
@@ -61,6 +67,9 @@ const SECTIONS = [
 ] as const;
 const GAP = 18;
 const REF_H = 150;
+const OBI_H = 100;
+/** tramo previo al inicio del market que se muestra con el OBI (el panel pide esas muestras) */
+export const OBI_LEAD_MS = 60_000;
 /** motor sobre el que se mide SS */
 const SS_ENGINE: PmEngineId = "c";
 
@@ -101,7 +110,7 @@ const fmtCents = (v: number | null) => (v === null ? "–" : `${(v * 100).toFixe
  * más CVD y delta por barra footprint, todo sobre el mismo eje de tiempo (la ventana de 5 min).
  * SVG: son pocos puntos (≤ 300).
  */
-export function PolymarketChart({ market, points, bars, cvd, signals, engines, chainTitle, strength = null, reference = null }: Props) {
+export function PolymarketChart({ market, points, bars, cvd, signals, engines, chainTitle, strength = null, reference = null, obi = null }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
   const [hover, setHover] = useState<number | null>(null);
@@ -117,7 +126,9 @@ export function PolymarketChart({ market, points, bars, cvd, signals, engines, c
 
   const { start, end, priceToBeat } = market;
   const plotW = Math.max(100, width - PAD_L - PAD_R);
-  const xOf = (t: number) => PAD_L + ((t - start) / (end - start)) * plotW;
+  // con OBI el eje empieza antes del market: se ve si el libro ya venia inclinado al abrir (el resto de secciones queda vacio ahi)
+  const t0 = obi ? start - OBI_LEAD_MS : start;
+  const xOf = (t: number) => PAD_L + ((t - t0) / (end - t0)) * plotW;
 
   const engineKeys = engines.map((e) => e.id).join(",");
   const refLabel = reference?.label ?? null;
@@ -131,6 +142,7 @@ export function PolymarketChart({ market, points, bars, cvd, signals, engines, c
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [engineKeys, variants.length],
   );
+  const obiLabel = obi?.label ?? null;
   const layout = useMemo(() => {
     let y = 4;
     const probs = views.map(({ idx, id, v }) => {
@@ -140,14 +152,16 @@ export function PolymarketChart({ market, points, bars, cvd, signals, engines, c
         h: PROB_H,
         title: v
           ? `${e.label} · ${STRENGTH_LABEL[v]} · P(Up) del motor (violeta) vs mercado (línea neutra) · compras / ventas · bandas = movimientos con fuerza`
-          : `${e.label} (${e.desc}) · P(Up) del motor (violeta) vs mercado (línea neutra) · compras / ventas`,
+          : `${e.label} (${e.desc}) · P(Up) del motor (violeta) vs mercado (línea neutra)${e.id === "o" ? " vs control R (naranja punteada)" : ""} · compras / ventas`,
       };
     });
     const rest = SECTIONS.flatMap((s) => {
       const sec = s.key === "chain" && chainTitle ? { ...s, title: chainTitle } : s;
       // tokens de la referencia (BTC) justo debajo de los del activo: uno por variante SS, con sus bandas
       const refs = s.key === "price" && refLabel ? variants.map((v) => ({ key: `ref-${v}`, h: REF_H, title: `Tokens ${refLabel} Up / Down (¢) del mismo tramo · marcas ${STRENGTH_LABEL[v]}` })) : [];
-      return [sec, ...refs];
+      // desequilibrio del libro justo debajo del precio de los tokens
+      const obiSec = s.key === "price" && obiLabel ? [{ key: "obi", h: OBI_H, title: `Desequilibrio del libro (OBI · ${obiLabel}) · verde = más compra en reposo, rojo = más venta` }] : [];
+      return [sec, ...obiSec, ...refs];
     });
     return [...probs, ...rest].map((s) => {
       const top = y + 14;
@@ -155,7 +169,7 @@ export function PolymarketChart({ market, points, bars, cvd, signals, engines, c
       return { ...s, top, bottom: top + s.h - 14 };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [views, chainTitle, refLabel]);
+  }, [views, chainTitle, refLabel, obiLabel]);
   const totalH = layout[layout.length - 1]!.bottom + 22;
 
   const data = useMemo(() => {
@@ -200,8 +214,11 @@ export function PolymarketChart({ market, points, bars, cvd, signals, engines, c
     const cv = cvd.map((p) => [p.time, p.cvd - base] as const);
     const [cLo, cHi] = extent([0, ...cv.map((p) => p[1])], 0.1, 1);
     const dMax = Math.max(0.001, ...bars.map((b) => Math.abs(b.delta)));
-    return { probs, prLo, prHi, up, down, pLo, pHi, bin, bLo, bHi, chain, kLo, kHi, refUp, refDown, rLo, rHi, cv, cLo, cHi, dMax };
-  }, [points, cvd, bars, signals, priceToBeat, engines, start, end, reference]);
+    // OBI: escala simetrica ajustada a lo visible (minimo +-0,1)
+    const ov = (obi?.samples ?? []).filter((o) => o.time >= t0 && o.time < end).map((o) => ({ time: o.time, v: o[obi!.stat][obi!.metric] ?? 0 }));
+    const oAmp = Math.min(1, Math.ceil(Math.max(0.1, ...ov.map((o) => Math.abs(o.v))) * 10) / 10);
+    return { ov, oAmp, probs, prLo, prHi, up, down, pLo, pHi, bin, bLo, bHi, chain, kLo, kHi, refUp, refDown, rLo, rHi, cv, cLo, cHi, dMax };
+  }, [points, cvd, bars, signals, priceToBeat, engines, start, end, t0, reference, obi]);
 
   type L = (typeof layout)[number];
   const probSecs = layout.slice(0, views.length);
@@ -211,6 +228,8 @@ export function PolymarketChart({ market, points, bars, cvd, signals, engines, c
   const yRefIn = (sec: L) => (v: number) => sec.bottom - ((v - data.rLo) / (data.rHi - data.rLo)) * (sec.bottom - sec.top);
   const binDec = decOf(data.bLo, data.bHi);
   const chainDec = decOf(data.kLo, data.kHi);
+  const sObi = obiLabel ? secOf("obi") : null;
+  const yObi = (v: number) => (sObi ? (sObi.top + sObi.bottom) / 2 - (v / data.oAmp) * ((sObi.bottom - sObi.top) / 2 - 2) : 0);
   const sFirst = layout[0]!;
   const yProbIn = (sec: L) => (v: number) => sec.bottom - ((v - data.prLo) / (data.prHi - data.prLo)) * (sec.bottom - sec.top);
   const yPrice = (v: number) => sPrice.bottom - ((v - data.pLo) / (data.pHi - data.pLo)) * (sPrice.bottom - sPrice.top);
@@ -228,7 +247,7 @@ export function PolymarketChart({ market, points, bars, cvd, signals, engines, c
 
   // Eje de tiempo: una marca por minuto
   const ticks: number[] = [];
-  for (let t = start; t <= end; t += 60_000) ticks.push(t);
+  for (let t = t0; t <= end; t += 60_000) ticks.push(t);
 
   // Cada señal se ancla al precio del token Up en el instante en que se detectó (el que haya más cerca, <= 15 s)
   const marks = useMemo(
@@ -273,7 +292,7 @@ export function PolymarketChart({ market, points, bars, cvd, signals, engines, c
         onMouseMove={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
           const f = (e.clientX - r.left - PAD_L) / plotW;
-          setHover(f >= 0 && f <= 1 ? start + f * (end - start) : null);
+          setHover(f >= 0 && f <= 1 ? t0 + f * (end - t0) : null);
         }}
         onMouseLeave={() => setHover(null)}
       >
@@ -286,6 +305,16 @@ export function PolymarketChart({ market, points, bars, cvd, signals, engines, c
             </text>
           </g>
         ))}
+
+        {/* inicio del market (solo cuando el eje se extiende antes por el OBI) */}
+        {obi && (
+          <g>
+            <line x1={xOf(start)} x2={xOf(start)} y1={sFirst.top} y2={sDelta.bottom} className="stroke-foreground" strokeWidth={1} strokeDasharray="4 3" opacity={0.6} />
+            <text x={xOf(start) + 4} y={sFirst.top + 10} className="fill-muted-foreground text-[10px]">
+              inicio del market
+            </text>
+          </g>
+        )}
 
         {layout.map((s) => (
           <g key={s.key}>
@@ -328,18 +357,24 @@ export function PolymarketChart({ market, points, bars, cvd, signals, engines, c
                 </g>
               ))}
               <path d={path(pr.mkt.map((p) => [xOf(p.time), yProb(p.v)]))} className="fill-none stroke-foreground" strokeWidth={1.2} opacity={0.7} />
+              {/* en la seccion de O, el control R encima (punteado): la distancia entre las dos lineas es lo que pone el OBI */}
+              {view.id === "o" && (
+                <path d={path((data.probs.find((p) => p.id === "r")?.eng ?? []).map((p) => [xOf(p.time), yProb(p.v)]))} className="fill-none stroke-warn" strokeWidth={1.4} strokeDasharray="4 3" />
+              )}
               <path d={path(pr.eng.map((p) => [xOf(p.time), yProb(p.v)]))} className="fill-none stroke-chain" strokeWidth={1.8} />
               {/* compras/ventas reales: circulo hueco donde se ejecuto, unido a la señal (distancia en tiempo y precio) */}
               {pr.real.map((t) => {
-                if (t.avgPrice === null || t.respondedAt === null) return null;
+                // maker: la ejecucion llega despues de la respuesta (cuando alguien se come la orden); taker: con la respuesta
+                const at = t.orderType === "maker" ? (t.matchedAt ?? t.respondedAt) : t.respondedAt;
+                if (t.avgPrice === null || at === null) return null;
                 const upEq = (p: number) => Math.min(data.prHi, Math.max(data.prLo, t.side === "up" ? p : 1 - p));
                 const x0 = xOf(t.signalTime);
                 const y0 = yProb(upEq(t.signalPrice));
-                const x = xOf(t.respondedAt);
+                const x = xOf(at);
                 const y = yProb(upEq(t.avgPrice));
                 return (
                   <g key={`real-${t.signalId}`} className="stroke-warn">
-                    <title>{`REAL: ${t.action === "buy" ? "compra" : "venta"} ${t.side === "up" ? "Up" : "Down"} ${t.filledShares.toFixed(2)} tokens a ${(t.avgPrice * 100).toFixed(1)}¢ (señal ${(t.signalPrice * 100).toFixed(1)}¢) · ${t.respondedAt - t.signalTime} ms desde la señal · orden ${t.latencyMs ?? "–"} ms`}</title>
+                    <title>{`REAL: ${t.action === "buy" ? "compra" : "venta"} ${t.side === "up" ? "Up" : "Down"} ${t.filledShares.toFixed(2)} tokens a ${(t.avgPrice * 100).toFixed(1)}¢ (señal ${(t.signalPrice * 100).toFixed(1)}¢) · ${at - t.signalTime} ms desde la señal · orden ${t.latencyMs ?? "–"} ms${t.orderType === "maker" ? " · maker" : ""}`}</title>
                     <line x1={x0} y1={y0} x2={x} y2={y} strokeWidth={1.2} strokeDasharray="2 2" />
                     <circle cx={x} cy={y} r={6} className="fill-none" strokeWidth={2} />
                     <text x={x + 8} y={y - 6} className="fill-warn stroke-none text-[9px] font-bold">
@@ -381,6 +416,35 @@ export function PolymarketChart({ market, points, bars, cvd, signals, engines, c
         ))}
         <path d={path(data.down.map((p) => [xOf(p.time), yPrice(p.v)]))} className="fill-none stroke-sell" strokeWidth={1.4} opacity={0.75} />
         <path d={path(data.up.map((p) => [xOf(p.time), yPrice(p.v)]))} className="fill-none stroke-buy" strokeWidth={1.8} />
+
+        {/* Desequilibrio del libro (OBI): una barra por segundo, bajo el precio de los tokens */}
+        {sObi && (
+          <g>
+            {[data.oAmp, 0, -data.oAmp].map((v) => (
+              <g key={`o${v}`}>
+                <line x1={PAD_L} x2={PAD_L + plotW} y1={yObi(v)} y2={yObi(v)} className="stroke-border" strokeWidth={v === 0 ? 0.8 : 0.4} strokeDasharray={v === 0 ? undefined : "3 3"} />
+                <text x={PAD_L + plotW + 4} y={yObi(v) + 3} className="fill-muted-foreground text-[10px]">
+                  {`${v > 0 ? "+" : ""}${v.toFixed(1)}`}
+                </text>
+              </g>
+            ))}
+            {data.ov.length === 0 && (
+              <text x={PAD_L + 8} y={sObi.top + 16} className="fill-muted-foreground text-[10px]">
+                Sin OBI guardado para este market
+              </text>
+            )}
+            {data.ov.map((o) => {
+              const y = yObi(o.v);
+              const y0 = yObi(0);
+              const bw = Math.max(1, (plotW * 1000) / (end - t0) - 0.5);
+              return (
+                <rect key={o.time} x={xOf(o.time)} y={Math.min(y, y0)} width={bw} height={Math.max(0.8, Math.abs(y - y0))} className={o.v >= 0 ? "fill-buy" : "fill-sell"} opacity={0.85}>
+                  <title>{`${fmtClockHM(o.time)} · OBI ${o.v >= 0 ? "+" : ""}${o.v.toFixed(3)}`}</title>
+                </rect>
+              );
+            })}
+          </g>
+        )}
 
         {/* Señales de orderflow sobre el precio del token Up */}
         {marks.map(({ s, v }) => {

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, Columns2, Rows2 } from "lucide-react";
 // [PREDICT desactivado] import { CHANNELS, ASSETS, SOURCES, type MarketAsset, type MarketSource } from "@updown/protocol";
-import { ASSETS, SOURCES, type MarketAsset, type MarketSource } from "@updown/protocol";
+import { OBI_METRICS, SOURCES, type MarketAsset, type MarketSource } from "@updown/protocol";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -13,10 +13,12 @@ import { SIGNAL_INFO } from "@/lib/flow";
 import { useAggTrades } from "@/lib/useAggTrades";
 import { useChartViewCustom } from "@/lib/useChartViewCustom";
 import { useDepth } from "@/lib/useDepth";
+import { OBI_LABEL, OBI_STATS } from "@/lib/obiLabels";
+import { useObi } from "@/lib/useObi";
 import { useOrderflow } from "@/lib/useOrderflow";
 import { usePolymarket } from "@/lib/usePolymarket";
 import { useLatency } from "@/lib/useLatency";
-import { ASSET_INFO, SOURCE_LABEL, SourceProvider, useAsset, useSource, useStoredSource } from "@/lib/source";
+import { ACTIVE_ASSETS, ASSET_INFO, SOURCE_LABEL, SourceProvider, useAsset, useSource, useStoredSource } from "@/lib/source";
 import { useStored } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { AppHeader } from "./AppHeader";
@@ -27,6 +29,7 @@ import { HeatmapHelp } from "./HeatmapHelp";
 import { HeatmapLegend } from "./HeatmapLegend";
 import { LatencyPanel } from "./LatencyPanel";
 import { LiveBadge } from "./LiveBadge";
+import { ObiChart, type ObiStat } from "./ObiChart";
 import { Panel } from "./Panel";
 import { PolymarketPanel } from "./PolymarketPanel";
 import { Segmented } from "./Segmented";
@@ -72,7 +75,7 @@ export function HomeDashboard() {
             <p className="mt-1 text-sm text-muted-foreground">Orderflow de Binance y markets Up/Down 5m de Polymarket, en vivo.</p>
           </div>
           <nav className="flex items-center gap-2" aria-label="Activos">
-            {ASSETS.map((a) => (
+            {ACTIVE_ASSETS.map((a) => (
               <a
                 key={a}
                 href={`#${a}`}
@@ -85,7 +88,7 @@ export function HomeDashboard() {
           </nav>
         </div>
         <div className={cn("grid gap-8", layout === "split" && "2xl:grid-cols-2 2xl:gap-6")}>
-          {ASSETS.map((a) => (
+          {ACTIVE_ASSETS.map((a) => (
             <AssetDashboard key={a} asset={a} />
           ))}
         </div>
@@ -111,6 +114,7 @@ function MarketDashboard({ onSourceChange }: { onSourceChange: (s: MarketSource)
   const agg = useAggTrades();
   const depth = useDepth();
   const flow = useOrderflow();
+  const obi = useObi();
   const pm = usePolymarket();
   const lat = useLatency();
   // [PREDICT desactivado] Predict esta comentado entero (ADR 0017): sin estos hooks no se abre ningun WS de Predict.
@@ -128,6 +132,9 @@ function MarketDashboard({ onSourceChange }: { onSourceChange: (s: MarketSource)
   const [heatmap, setHeatmap] = useState(true);
   const [bubbles, setBubbles] = useState(true);
   const [signals, setSignals] = useState(true);
+  const [obiMetric, setObiMetric] = useState<string>("top5");
+  const [obiStat, setObiStat] = useState<ObiStat>("last");
+  const [obiPrice, setObiPrice] = useState(true);
   const [section, setSection] = useStored(`updown.panel.${asset}`, "open", OPEN);
   const open = section === "open";
   const last = agg.trades[0];
@@ -244,6 +251,25 @@ function MarketDashboard({ onSourceChange }: { onSourceChange: (s: MarketSource)
                   signals={signals}
                 />
                 <CvdChart view={view} points={flow.cvd} signalList={flow.signals} barMs={flow.barMs} showSignals={signals} />
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-white/10 px-3 py-2">
+                  <span className="text-[11px] font-semibold text-muted-foreground" title="Order book imbalance: (compra − venta) / (compra + venta) de la liquidez en reposo">
+                    Desequilibrio del libro
+                  </span>
+                  <Segmented
+                    label="Métrica del desequilibrio"
+                    size="xs"
+                    value={obiMetric}
+                    onChange={setObiMetric}
+                    options={obi.metrics.map((m) => ({ value: m, label: OBI_LABEL[m].label, title: OBI_LABEL[m].title }))}
+                  />
+                  <Segmented label="Valor por segundo" size="xs" value={obiStat} onChange={setObiStat} options={OBI_STATS} />
+                  <div className="flex items-center gap-2">
+                    <Switch id={`${asset}-obi-price`} size="sm" checked={obiPrice} onCheckedChange={setObiPrice} />
+                    <Label htmlFor={`${asset}-obi-price`}>Precio</Label>
+                  </div>
+                  <LiveBadge label="OBI" link={obi.link} upstream={obi.upstream} />
+                </div>
+                <ObiChart view={view} samples={obi.samples} metric={Math.max(0, obi.metrics.indexOf(obiMetric as (typeof OBI_METRICS)[number]))} stat={obiStat} showPrice={obiPrice} />
               </div>
             </div>
             <p className="px-4 pb-3 text-[11px] text-muted-foreground sm:px-5">
@@ -253,7 +279,7 @@ function MarketDashboard({ onSourceChange }: { onSourceChange: (s: MarketSource)
           </Panel>
 
           <LatencyPanel lat={lat} />
-          <PolymarketPanel pm={pm} flow={flow} />
+          <PolymarketPanel pm={pm} flow={flow} obi={obi} />
           {/* [PREDICT desactivado] <LatencyPanel lat={pfLat} venue="predict" /> */}
           {/* [PREDICT desactivado] <PolymarketPanel pm={pf} flow={flow} venue="predict" /> */}
           <FootprintPanel bars={flow.bars} signals={flow.signals} />

@@ -24,6 +24,8 @@ export type UpstreamState = "connecting" | "connected" | "reconnecting";
 export const CHANNELS = {
   aggTrades: "/ws/aggtrades",
   depth: "/ws/depth",
+  /** desequilibrio del libro (OBI), una muestra por segundo (`ObiServerMessage`; solo para ver y estudiar, ningun motor lo usa) */
+  obi: "/ws/obi",
   orderflow: "/ws/orderflow",
   analysis: "/ws/analysis",
   polymarket: "/ws/polymarket",
@@ -111,6 +113,55 @@ export type DepthServerMessage =
     }
   | { type: "column"; column: DepthColumn }
   | { type: "status"; upstream: UpstreamState };
+
+// ───────────────────────── Canal obi (desequilibrio del libro de órdenes) ─────────────────────────
+
+/**
+ * Métricas del order book imbalance, todas `(bid − ask) / (bid + ask)` ∈ [−1, +1] (+1 = solo compradores en reposo).
+ * El orden es el de los arreglos de `ObiSample`.
+ *  - l1:   mejor bid vs mejor ask
+ *  - top5: 5 mejores niveles de cada lado
+ *  - b2:   liquidez a ≤ 2 bps (0,02 %) del mid
+ *  - b10:  liquidez a ≤ 10 bps (0,10 %) del mid
+ *  - w:    como b10 pero cada nivel pesa más cuanto más cerca del mid (peso lineal 1 → 0)
+ */
+export const OBI_METRICS = ["l1", "top5", "b2", "b10", "w"] as const;
+export type ObiMetric = (typeof OBI_METRICS)[number];
+
+/**
+ * Resumen de UN segundo (el libro llega cada 100 ms). Cada arreglo tiene un valor por métrica, en el orden de `OBI_METRICS`.
+ * `time` es el inicio del segundo, en el reloj de Binance.
+ */
+export interface ObiSample {
+  time: number;
+  /** precio medio al final del segundo */
+  mid: number;
+  /** valor al final del segundo (el que alinea con los motores por segundo) */
+  last: number[];
+  /** media de las actualizaciones del segundo (filtra el parpadeo de órdenes que entran y salen) */
+  mean: number[];
+  min: number[];
+  max: number[];
+}
+
+export type ObiServerMessage =
+  | {
+      type: "snapshot";
+      symbol: string;
+      metrics: readonly ObiMetric[];
+      retentionMs: number;
+      samples: ObiSample[];
+      upstream: UpstreamState;
+    }
+  | { type: "sample"; sample: ObiSample }
+  | { type: "status"; upstream: UpstreamState };
+
+/** Respuesta de `GET /api/obi?from=&to=` (ms del reloj de Binance, `to` exclusivo): el OBI guardado, de antiguo a reciente. */
+export interface ObiHistoryResponse {
+  symbol: string;
+  metrics: readonly ObiMetric[];
+  samples: ObiSample[];
+}
 
 // ───────────────────────── Canal orderflow (footprint, CVD, señales) ─────────────────────────
 
@@ -767,10 +818,13 @@ export type PolymarketServerMessage =
 /**
  * a: reglas EV por segundo, en el segundo exacto con lo ultimo recibido ("en vivo").
  * c: mismas reglas que A, el segundo + 150 ms con datos "a fecha" de ese segundo (marca de tiempo <= T).
- * Los dos se guardan en la base de datos (A en `points`/`trades` del market, C en `engines`). Los motores B (+300 ms), D (predictivo)
- * y E (maker) se eliminaron.
+ * o: motor de prueba del OBI (docs/features/obi-engine.md, ADR 0024): las mismas reglas, pero el unico "flujo" que mueve la probabilidad es el
+ *    desequilibrio del libro de Binance; el resto es distancia al price to beat y tiempo que falta. Solo papel, nunca compras reales.
+ * r: su control: exactamente igual que O con el peso del OBI en cero (solo distancia y tiempo). O - R mide lo que aporta el OBI.
+ * Se guardan en la base de datos (A en `points`/`trades` del market, C, O y R en `engines`). Los motores B (+300 ms), D (predictivo),
+ * E (maker antiguo) y M (maker, ADR 0022) se eliminaron.
  */
-export type PmEngineId = "a" | "c";
+export type PmEngineId = "a" | "c" | "o" | "r";
 /** motores que se guardan en `PmRecord.engines` (A va en `points`/`trades`) */
 export type PmSecondaryEngineId = Exclude<PmEngineId, "a">;
 
@@ -846,6 +900,8 @@ export interface PmEngineThresholds {
 /** Como decide cada motor */
 export interface PmEngineInfo {
   id: PmEngineId;
+  /** compra al ask / vende al bid */
+  kind: "taker";
   /** live: lo ultimo recibido · asOf: datos con marca de tiempo <= segundo */
   mode: "live" | "asOf";
   /** ms tras el inicio del segundo de Binance en que decide */
@@ -1019,6 +1075,11 @@ export type LatencyServerMessage =
  */
 /** motor cuyas senales se ejecutan: A (T + 0, lo antes posible) o C (T + 150 ms) */
 export type LiveEngine = "a" | "c";
+/**
+ * Como se ejecutan las senales de A y C: taker (FAK al momento) o maker (limite post-only al mejor bid + 1 tick, cancelada a los
+ * `makerTtlMs` si no se lleno; las ventas no llenadas terminan como taker).
+ */
+export type LiveExecution = "taker" | "maker";
 /** scaled: paper / 5 (1..10 USDC) · min: lo minimo que acepta Polymarket y se puede vender despues (max(1 USDC, 5 tokens)) */
 export type LiveSizing = "scaled" | "min";
 export type LiveTradeStatus =
@@ -1028,8 +1089,10 @@ export type LiveTradeStatus =
   | "delayed"
   /** Predict: aceptada (201), esperando la ejecucion on-chain que llega por los eventos de la wallet */
   | "pending"
-  /** aceptada sin casar: no habia liquidez dentro del limite */
+  /** aceptada sin casar: no habia liquidez dentro del limite (maker: se cancelo sin ejecutarse) */
   | "unmatched"
+  /** maker: en el libro, esperando ejecucion (puede tener ejecuciones parciales) */
+  | "resting"
   /** rechazada por Polymarket */
   | "rejected"
   /** fallo de red / firma / timeout */
@@ -1082,6 +1145,8 @@ export interface LiveTrade {
   confirmedAt: number | null;
   /** firmar la orden en local (ms) */
   signMs: number | null;
+  /** taker (FAK) o maker (limite post-only en reposo); ausente en operaciones anteriores = taker */
+  orderType?: LiveExecution;
   status: LiveTradeStatus;
   filledShares: number;
   /** compra: USDC gastados · venta: USDC recibidos */
@@ -1105,6 +1170,11 @@ export interface LiveTradingState {
   /** motor que se sigue y modo de importe (los elige el usuario al activar) */
   engine: LiveEngine;
   sizing: LiveSizing;
+  /** ejecucion de las senales de A y C */
+  execution: LiveExecution;
+  /** maker: ordenes reales en el libro ahora mismo, y cuanto vive una orden maker de A/C antes de cancelarse (ms) */
+  openOrders?: number;
+  makerTtlMs?: number;
   /** canal de usuario de Polymarket (hora exacta de cada ejecucion) */
   userStream: UpstreamState;
   /** market en curso (el unico que se puede activar) */
@@ -1128,9 +1198,11 @@ export type TradingServerMessage =
 export interface TradingArmRequest {
   slug: string;
   armed: boolean;
-  /** por defecto se mantiene el anterior (al arrancar: C y proporcional) */
+  /** por defecto se mantiene el anterior (al arrancar: C, proporcional y taker) */
   engine?: LiveEngine;
   sizing?: LiveSizing;
+  /** solo A y C */
+  execution?: LiveExecution;
 }
 
 // ───────────────────────── Replays: motor A con ejecucion retrasada (GET /api/replays) ─────────────────────────

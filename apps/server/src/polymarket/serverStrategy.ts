@@ -1,6 +1,8 @@
 import { config } from "../config.js";
 import { DEFAULT_MODEL, type FeeKind } from "./model.js";
 import { DEFAULT_STRATEGY, type StrategyConfig } from "./strategy.js";
+import { OBI_METRICS } from "@updown/protocol";
+import type { ObiScoreConfig } from "../analysis/obi.js";
 
 /**
  * Mercado de prediccion al que se aplican los motores. Mismas reglas y umbrales; cambian como se resuelve y la comision:
@@ -34,4 +36,11 @@ export function serverStrategy(venue: Venue = "polymarket"): StrategyConfig {
     warmupS: config.pmWarmupS,
     noEntryS: config.pmNoEntryS,
   };
+}
+
+/** Como el motor O convierte el OBI en "flujo" (variables PM_O_*): metrica, ventana y OBI con el que el flujo vale 1. */
+export function serverObi(): ObiScoreConfig {
+  const o = config.pmObi;
+  const metric = (OBI_METRICS as readonly string[]).indexOf(o.metric);
+  return { metric: metric >= 0 ? metric : OBI_METRICS.indexOf("top5"), windowS: o.windowS, full: o.full };
 }

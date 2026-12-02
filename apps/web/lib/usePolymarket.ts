@@ -24,7 +24,7 @@ export interface EngineLive {
   trades: PmSignal[];
 }
 const EMPTY_LIVE: EngineLive = { points: [], trades: [] };
-const EMPTY_ENGINES: Record<PmSecondaryEngineId, EngineLive> = { c: EMPTY_LIVE };
+const EMPTY_ENGINES: Record<PmSecondaryEngineId, EngineLive> = { c: EMPTY_LIVE, o: EMPTY_LIVE, r: EMPTY_LIVE };
 
 export interface PolymarketView {
   current: PmMarket | null;
@@ -33,7 +33,7 @@ export interface PolymarketView {
   points: PmPoint[];
   /** senales del motor A del market en curso */
   trades: PmSignal[];
-  /** motor C en el market en curso */
+  /** motores C, O y R en el market en curso */
   engines: Record<PmSecondaryEngineId, EngineLive>;
   /** terminados, antiguo -> reciente */
   history: PmRecord[];

@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { AggTrade, DepthColumn, PmEngineRun, PmMarketRow, PmRecord } from "@updown/protocol";
+import { OBI_METRICS, type AggTrade, type DepthColumn, type ObiSample, type PmEngineRun, type PmMarketRow, type PmRecord } from "@updown/protocol";
 
 /** Margen de aggTrades guardado ANTES del inicio de cada market: el motor necesita historia (sigma 15 min, CVD, footprint) para reproducirse. */
 export const TRADES_LEAD_MS = 10 * 60_000;
@@ -37,6 +37,7 @@ export class MarketStore {
   private readonly db: DatabaseSync;
   private tradeBuf: AggTrade[] = [];
   private depthBuf: { col: DepthColumn; step: number }[] = [];
+  private obiBuf: ObiSample[] = [];
 
   /**
    * @param coverage de donde sale si hubo aggTrades de Binance durante un market (por defecto, de esta misma base). Las bases que
@@ -78,6 +79,12 @@ export class MarketStore {
         step REAL NOT NULL,
         q BLOB NOT NULL
       );
+      -- OBI (docs/features/obi.md): 1 muestra por segundo; v = Float32 [last, mean, min, max] x metricas (orden de OBI_METRICS)
+      CREATE TABLE IF NOT EXISTS obi_samples (
+        time INTEGER PRIMARY KEY,
+        mid REAL NOT NULL,
+        v BLOB NOT NULL
+      );
     `);
     // migracion: columnas de reproducibilidad en markets (bases creadas antes de este cambio)
     const cols = (this.db.prepare("PRAGMA table_info(markets)").all() as { name: string }[]).map((c) => c.name);
@@ -89,9 +96,46 @@ export class MarketStore {
     add("trades_ok", "INTEGER");
     // columnas de resumen para listar sin leer el JSON (GET /api/markets)
     for (const [n, t] of [["delta", "REAL"], ["cvd_change", "REAL"], ["bull", "INTEGER"], ["bear", "INTEGER"], ["up_start", "REAL"], ["up_end", "REAL"], ["n_trades", "INTEGER"], ["invested", "REAL"], ["sold", "REAL"], ["change_pct", "REAL"], ["end_ms", "INTEGER"]] as const) add(n, t);
-    // resumen del motor C (A usa n_trades / invested / net; b_*, d_* y e_* quedan de los motores eliminados B, D y E)
-    for (const e of ["b", "c", "d", "e"]) for (const [n, t] of [["trades", "INTEGER"], ["invested", "REAL"], ["net", "REAL"]] as const) add(`${e}_${n}`, t);
+    // resumen de los motores C, O y R (A usa n_trades / invested / net; b_*, d_*, e_* y m_* quedan de los motores eliminados B, D, E y M)
+    for (const e of ["b", "c", "d", "e", "o", "r"]) for (const [n, t] of [["trades", "INTEGER"], ["invested", "REAL"], ["net", "REAL"]] as const) add(`${e}_${n}`, t);
+    this.purgeEngineM();
     this.backfillSummaries();
+  }
+
+  /**
+   * El motor M (maker) se elimino (ADR 0024): se borra lo que dejo en cada market guardado (`engines.m` del JSON, sus columnas de resumen
+   * y su configuracion en `params`). Una sola vez por base (`PRAGMA user_version`); el espacio liberado se reutiliza, no se devuelve al disco.
+   */
+  private purgeEngineM(): void {
+    const v = (this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+    if (v >= 1) return;
+    this.db.exec("BEGIN");
+    try {
+      const withM = this.db.prepare("SELECT slug, data, params FROM markets WHERE data LIKE '%\"m\":{%' OR params LIKE '%\"maker\"%' OR params LIKE '%\"id\":\"m\"%'").all() as { slug: string; data: string; params: string | null }[];
+      const up = this.db.prepare("UPDATE markets SET data = ?, params = ? WHERE slug = ?");
+      for (const r of withM) {
+        const rec = JSON.parse(r.data) as { engines?: Record<string, unknown> };
+        if (rec.engines) delete rec.engines.m;
+        let params = r.params;
+        if (params) {
+          const p = JSON.parse(params) as { maker?: unknown; engines?: { id?: string }[] } | null;
+          if (p && typeof p === "object") {
+            delete p.maker;
+            if (Array.isArray(p.engines)) p.engines = p.engines.filter((e) => e?.id !== "m");
+            params = JSON.stringify(p);
+          }
+        }
+        up.run(JSON.stringify(rec), params, r.slug);
+      }
+      const cols = (this.db.prepare("PRAGMA table_info(markets)").all() as { name: string }[]).map((c) => c.name);
+      if (cols.includes("m_trades")) this.db.exec("UPDATE markets SET m_trades = NULL, m_invested = NULL, m_net = NULL WHERE m_trades IS NOT NULL OR m_invested IS NOT NULL OR m_net IS NOT NULL");
+      this.db.exec("PRAGMA user_version = 1");
+      this.db.exec("COMMIT");
+      if (withM.length) console.log(`[db] motor M eliminado: borrado de ${withM.length} markets guardados`);
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
   }
 
   /** Rellena el resumen de los markets guardados antes de que existieran esas columnas. */
@@ -105,11 +149,11 @@ export class MarketStore {
     this.db
       .prepare(
         `UPDATE markets SET delta = ?, cvd_change = ?, bull = ?, bear = ?, up_start = ?, up_end = ?, n_trades = ?, invested = ?, sold = ?, change_pct = ?, end_ms = ?,
-         c_trades = ?, c_invested = ?, c_net = ? WHERE slug = ?`,
+         c_trades = ?, c_invested = ?, c_net = ?, o_trades = ?, o_invested = ?, o_net = ?, r_trades = ?, r_invested = ?, r_net = ? WHERE slug = ?`,
       )
       .run(
         x.delta, x.cvdChange, x.bull, x.bear, x.upStart, x.upEnd, x.trades, x.invested, x.sold, rec.market.changePct, rec.market.end,
-        x.engines.c.trades, x.engines.c.invested, x.engines.c.net, slug,
+        x.engines.c.trades, x.engines.c.invested, x.engines.c.net, x.engines.o.trades, x.engines.o.invested, x.engines.o.net, x.engines.r.trades, x.engines.r.invested, x.engines.r.net, slug,
       );
   }
 
@@ -125,19 +169,28 @@ export class MarketStore {
     if (this.depthBuf.length >= 120) this.flush();
   }
 
+  addObi(s: ObiSample): void {
+    this.obiBuf.push(s);
+    if (this.obiBuf.length >= 120) this.flush();
+  }
+
   /** Vuelca los buffers a disco (el servidor lo llama cada segundo y al apagar). */
   flush(): void {
-    if (!this.tradeBuf.length && !this.depthBuf.length) return;
+    if (!this.tradeBuf.length && !this.depthBuf.length && !this.obiBuf.length) return;
     const trades = this.tradeBuf;
     const depth = this.depthBuf;
+    const obi = this.obiBuf;
     this.tradeBuf = [];
     this.depthBuf = [];
+    this.obiBuf = [];
     this.db.exec("BEGIN");
     try {
       const it = this.db.prepare("INSERT OR IGNORE INTO agg_trades (id, time, price, qty, sell) VALUES (?, ?, ?, ?, ?)");
       for (const t of trades) it.run(t.id, t.time, t.price, t.quantity, t.isBuyerMaker ? 1 : 0);
       const id = this.db.prepare("INSERT OR IGNORE INTO depth_columns (time, mid, lo, step, q) VALUES (?, ?, ?, ?, ?)");
       for (const { col, step } of depth) id.run(col.time, col.mid, col.lo, step, packQ(col.q));
+      const io = this.db.prepare("INSERT OR IGNORE INTO obi_samples (time, mid, v) VALUES (?, ?, ?)");
+      for (const s of obi) io.run(s.time, s.mid, packQ([...s.last, ...s.mean, ...s.min, ...s.max]));
       this.db.exec("COMMIT");
     } catch (e) {
       this.db.exec("ROLLBACK");
@@ -163,6 +216,21 @@ export class MarketStore {
       .prepare("SELECT time, mid, lo, step, q FROM depth_columns WHERE time >= ? AND time < ? ORDER BY time")
       .all(from, to) as { time: number; mid: number; lo: number; step: number; q: Uint8Array }[];
     return { step: rows[0]?.step ?? 0, columns: rows.map((r) => ({ time: r.time, mid: r.mid, lo: r.lo, q: unpackQ(r.q) })) };
+  }
+
+  /** Muestras del OBI con from <= time < to, de antiguo a reciente. */
+  obiBetween(from: number, to: number): ObiSample[] {
+    this.flush();
+    const n = OBI_METRICS.length;
+    const rows = this.db.prepare("SELECT time, mid, v FROM obi_samples WHERE time >= ? AND time < ? ORDER BY time").all(from, to) as {
+      time: number;
+      mid: number;
+      v: Uint8Array;
+    }[];
+    return rows.map((r) => {
+      const v = unpackQ(r.v).map((x) => Math.round(x * 1e4) / 1e4); // Float32 -> los 4 decimales guardados
+      return { time: r.time, mid: r.mid, last: v.slice(0, n), mean: v.slice(n, 2 * n), min: v.slice(2 * n, 3 * n), max: v.slice(3 * n, 4 * n) };
+    });
   }
 
   /** ¿Los aggTrades guardados cubren [from, to] sin perder ninguno? (los ids de Binance son correlativos) */
@@ -231,11 +299,11 @@ export class MarketStore {
     const rows = this.db
       .prepare(
         `SELECT slug, start, result, price_to_beat, close_price, delta, cvd_change, bull, bear, up_start, up_end, n_trades, invested, sold, net, change_pct, end_ms, engine_version, trades_ok,
-                c_trades, c_invested, c_net
+                c_trades, c_invested, c_net, o_trades, o_invested, o_net, r_trades, r_invested, r_net
          FROM markets WHERE start >= ? AND start < ? ORDER BY start ${order} LIMIT ?`,
       )
       .all(opts.from ?? 0, opts.to ?? Number.MAX_SAFE_INTEGER, opts.limit ?? -1) as Record<string, number | string | null>[];
-    const eng = (r: Record<string, number | string | null>, e: "c") => ({
+    const eng = (r: Record<string, number | string | null>, e: "c" | "o" | "r") => ({
       trades: (r[`${e}_trades`] as number | null) ?? 0,
       invested: (r[`${e}_invested`] as number | null) ?? 0,
       net: r[`${e}_net`] as number | null,
@@ -262,6 +330,8 @@ export class MarketStore {
         engines: {
           a: { trades: r.n_trades as number, invested: r.invested as number, net: r.net as number | null },
           c: eng(r, "c"),
+          o: eng(r, "o"),
+          r: eng(r, "r"),
         },
         engineVersion: r.engine_version as number | null,
         tradesOk: r.trades_ok === 1,
@@ -303,7 +373,7 @@ export function summarizeRecord(r: PmRecord): Omit<PmMarketRow, "slug" | "start"
     invested: r.pnl.invested,
     sold: r.pnl.sold,
     net: r.pnl.net,
-    engines: { a: { trades: r.trades.length, invested: r.pnl.invested, net: r.pnl.net }, c: sum(r.engines?.c) },
+    engines: { a: { trades: r.trades.length, invested: r.pnl.invested, net: r.pnl.net }, c: sum(r.engines?.c), o: sum(r.engines?.o), r: sum(r.engines?.r) },
   };
 }
 

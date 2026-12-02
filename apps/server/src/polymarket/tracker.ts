@@ -72,9 +72,9 @@ export interface EngineTrack {
   trades: PmSignal[];
 }
 export type EngineTracks = Record<PmEngineId, EngineTrack>;
-export const ENGINE_TRACK_IDS: PmEngineId[] = ["a", "c"];
-const SECONDARY: PmSecondaryEngineId[] = ["c"];
-const emptyTracks = (): EngineTracks => ({ a: { points: [], trades: [] }, c: { points: [], trades: [] } });
+export const ENGINE_TRACK_IDS: PmEngineId[] = ["a", "c", "o", "r"];
+const SECONDARY: PmSecondaryEngineId[] = ["c", "o", "r"];
+const emptyTracks = (): EngineTracks => ({ a: { points: [], trades: [] }, c: { points: [], trades: [] }, o: { points: [], trades: [] }, r: { points: [], trades: [] } });
 
 export interface TrackerEvents {
   /** cambio en current/next */
@@ -114,7 +114,7 @@ export function isComplete(market: PmMarket, points: PmPoint[], maxGapMs = 3000,
 
 /**
  * Empaqueta lo ocurrido en la ventana [start, end) del market: flujo de Binance y lo de cada motor
- * (A en `points`/`trades`, C en `engines`). La completitud se mide con las muestras de A. Funcion pura.
+ * (A en `points`/`trades`, C, O y R en `engines`). La completitud se mide con las muestras de A. Funcion pura.
  */
 export function buildRecord(market: PmMarket, tracks: EngineTracks, flow: FlowSource): PmRecord {
   const { start, end } = market;

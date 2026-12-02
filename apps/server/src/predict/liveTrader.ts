@@ -156,6 +156,7 @@ export class PredictLiveTrader extends EventEmitter<Events> {
       armedSlug: this.armedSlug,
       engine: this.engine,
       sizing: this.sizing,
+      execution: "taker" as const,
       userStream: this.account.walletStream,
       currentSlug: this.currentSlug,
       limits: { scale, minUsd: Math.max(PREDICT_MIN_BUY_USD, minUsd), maxUsd, maxMarketUsd, slippage: slippageBps / 10000 },

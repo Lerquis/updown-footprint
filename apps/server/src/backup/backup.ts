@@ -73,6 +73,8 @@ export interface Watermarks {
   trades: number;
   /** depth_columns.time */
   depth: number;
+  /** obi_samples.time (ausente en el estado guardado por versiones anteriores: cuenta como 0) */
+  obi: number;
   /** markets.saved_at */
   markets: number;
 }
@@ -88,12 +90,13 @@ export interface BackupState {
 const TABLES = [
   { name: "agg_trades", col: "time", hw: "trades", replace: false },
   { name: "depth_columns", col: "time", hw: "depth", replace: false },
+  { name: "obi_samples", col: "time", hw: "obi", replace: false },
   { name: "markets", col: "saved_at", hw: "markets", replace: true },
 ] as const;
 
 /** Lo mas nuevo de cada tabla (0 si no hay filas o tabla) */
 export function watermarks(db: DatabaseSync, schema = "main"): Watermarks {
-  const out: Watermarks = { trades: 0, depth: 0, markets: 0 };
+  const out: Watermarks = { trades: 0, depth: 0, obi: 0, markets: 0 };
   for (const t of TABLES) {
     try {
       out[t.hw] = (db.prepare(`SELECT coalesce(max(${t.col}), 0) AS v FROM ${schema}.${t.name}`).get() as { v: number }).v;
@@ -118,14 +121,14 @@ const exportDeltaSource = `(src, outPath, since) => {
   try {
     src.exec("BEGIN");
     try {
-      const hw = { trades: 0, depth: 0, markets: 0 };
+      const hw = { trades: 0, depth: 0, obi: 0, markets: 0 };
       for (const t of TABLES) {
         try { hw[t.hw] = src.prepare("SELECT coalesce(max(" + t.col + "), 0) AS v FROM main." + t.name).get().v; } catch { hw[t.hw] = 0; }
       }
       for (const t of TABLES) {
         if (!src.prepare("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?").get(t.name)) continue;
         src.exec("CREATE TABLE d." + t.name + " AS SELECT * FROM main." + t.name + " WHERE 0");
-        rows += Number(src.prepare("INSERT INTO d." + t.name + " SELECT * FROM main." + t.name + " WHERE " + t.col + " > ?").run(since[t.hw] - OVERLAP).changes);
+        rows += Number(src.prepare("INSERT INTO d." + t.name + " SELECT * FROM main." + t.name + " WHERE " + t.col + " > ?").run((since[t.hw] || 0) - OVERLAP).changes);
       }
       src.exec("COMMIT");
       return { hw, rows };

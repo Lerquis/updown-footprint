@@ -2,7 +2,7 @@
 
 import { ASSET_INFO, SOURCE_LABEL, useAsset, useSource } from "@/lib/source";
 import { useState } from "react";
-import type { LiveEngine, LiveSizing, LiveTrade } from "@updown/protocol";
+import type { LiveEngine, LiveExecution, LiveSizing, LiveTrade } from "@updown/protocol";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -21,7 +21,8 @@ const STATUS: Record<LiveTrade["status"], { label: string; cls: string }> = {
   matched: { label: "ejecutada", cls: "border-buy/40 text-buy" },
   delayed: { label: "con retraso", cls: "border-warn/40 text-warn" },
   pending: { label: "pendiente", cls: "border-warn/40 text-warn" },
-  unmatched: { label: "sin liquidez", cls: "border-warn/40 text-warn" },
+  unmatched: { label: "sin ejecutar", cls: "border-warn/40 text-warn" },
+  resting: { label: "en el libro", cls: "border-info/40 text-info" },
   rejected: { label: "rechazada", cls: "border-sell/40 text-sell" },
   error: { label: "error", cls: "border-sell/40 text-sell" },
   skipped: { label: "omitida", cls: "text-muted-foreground" },
@@ -44,19 +45,21 @@ export function LiveTradingCard({ tr, slug, venue = "polymarket" }: { tr: Tradin
   // motor y modo de importe: los del servidor; se envian al activar (o al cambiarlos con el interruptor activado)
   const [engine, setEngine] = useState<LiveEngine | null>(null);
   const [sizing, setSizing] = useState<LiveSizing | null>(null);
+  const [execution, setExecution] = useState<LiveExecution | null>(null);
   const eng = engine ?? st?.engine ?? "c";
   const siz = sizing ?? st?.sizing ?? "scaled";
+  const exe: LiveExecution = execution ?? st?.execution ?? "taker";
   const armed = !!st && st.armedSlug === slug;
   const isCurrent = !!st && st.currentSlug === slug;
 
-  const toggle = async (on: boolean, password?: string, opts: { engine?: LiveEngine; sizing?: LiveSizing } = {}) => {
+  const toggle = async (on: boolean, password?: string, opts: { engine?: LiveEngine; sizing?: LiveSizing; execution?: LiveExecution } = {}) => {
     if (on && !tr.hasPassword && !password) {
       setAskPass(true);
       return;
     }
     setBusy(true);
     setErr(null);
-    const e = await tr.setArmed(slug, on, { password, engine: opts.engine ?? eng, sizing: opts.sizing ?? siz });
+    const e = await tr.setArmed(slug, on, { password, engine: opts.engine ?? eng, sizing: opts.sizing ?? siz, execution: opts.execution ?? exe });
     setBusy(false);
     setErr(e);
     if (e === "contraseña incorrecta") setAskPass(true);
@@ -102,6 +105,28 @@ export function LiveTradingCard({ tr, slug, venue = "polymarket" }: { tr: Tradin
             Motor C
           </ToggleGroupItem>
         </ToggleGroup>
+        {venue === "polymarket" && (
+          <ToggleGroup
+            variant="outline"
+            size="sm"
+            spacing={0}
+            value={[exe]}
+            disabled={busy}
+            onValueChange={(v) => {
+              const next = v[0] as LiveExecution | undefined;
+              if (!next) return;
+              setExecution(next);
+              if (armed) void toggle(true, undefined, { execution: next });
+            }}
+          >
+            <ToggleGroupItem value="taker" title="Compra al ask / vende al bid con una orden FAK: se ejecuta al momento, pero Polymarket la retiene 0,6–4,5 s y el precio se mueve en contra">
+              Taker
+            </ToggleGroupItem>
+            <ToggleGroupItem value="maker" title={`Orden límite post-only a mejor bid + 1 tick (sin comisión, sin retención); se cancela a los ${(st?.makerTtlMs ?? 3000) / 1000} s si no se llenó. Las ventas no llenadas salen como taker`}>
+              Maker
+            </ToggleGroupItem>
+          </ToggleGroup>
+        )}
         <ToggleGroup
           variant="outline"
           size="sm"
@@ -227,6 +252,7 @@ export function LiveTradingCard({ tr, slug, venue = "polymarket" }: { tr: Tradin
                     <TableCell className="font-mono">{t.engine.toUpperCase()}</TableCell>
                     <TableCell className={t.side === "up" ? "text-buy" : "text-sell"}>
                       {t.action === "buy" ? "Compra" : "Venta"} {t.side === "up" ? "Up" : "Down"}
+                      {t.orderType === "maker" && <span className="ml-1 text-[10px] text-muted-foreground">maker</span>}
                     </TableCell>
                     <TableCell className="text-right font-mono">{cents(t.signalPrice)}</TableCell>
                     <TableCell className="text-right font-mono">{cents(t.limitPrice)}</TableCell>

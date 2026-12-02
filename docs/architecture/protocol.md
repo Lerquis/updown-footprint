@@ -43,6 +43,16 @@ Todos los timestamps (`AggTrade.time`, `DepthColumn.time`, `FootprintBar.start`,
 
 `DepthColumn`: `time`, `mid`, `lo` (precio inferior del bucket 0, múltiplo de `step`), `q: number[]` (liquidez en activo base; `q[i]` cubre [`lo + i·step`, `lo + (i+1)·step`), bids y asks sumados). Columnas alineadas en una rejilla de precio absoluta.
 
+## Canal `/ws/obi` (desequilibrio del libro)
+
+| `type` | Campos | Cuándo |
+|---|---|---|
+| `snapshot` | `symbol`, `metrics`, `retentionMs`, `samples: ObiSample[]` (antiguo→reciente), `upstream` | Al conectar |
+| `sample` | `sample: ObiSample` | Cada segundo |
+| `status` | `upstream` | Cambia el estado de la conexión a Binance |
+
+`ObiSample`: `time` (inicio del segundo), `mid`, y cuatro arreglos con un valor por métrica en el orden de `metrics` (`OBI_METRICS` = `l1, top5, b2, b10, w`): `last` (final del segundo), `mean`, `min`, `max`. Cada valor es `(bid − ask)/(bid + ask)` ∈ [−1, +1]. Definición de las métricas y uso: [obi.md](../features/obi.md). HTTP: `GET /api/obi?from=&to=` → `ObiHistoryResponse` (lo guardado; por defecto la última hora, máx. 6 h). Solo informativo: ningún motor lo usa ([ADR 0023](../decisions/0023-obi-solo-observacional.md)).
+
 ## Canal `/ws/orderflow` (footprint, CVD, señales)
 
 | `type` | Campos | Cuándo |
@@ -83,8 +93,8 @@ Todos los timestamps (`AggTrade.time`, `DepthColumn.time`, `FootprintBar.start`,
 
 - `PmMarket`: `slug`, `title`, `start/end` (ms, UTC, múltiplos de 5 min), `upToken/downToken`, `priceToBeat` (openPrice;ms | null, status | null hasta que Polymarket lo publica), `closePrice` y `changePct` (null hasta resolver), `status` (`upcoming | live | resolving | closed`) y `result` (`up | down | null`, resultado oficial de Polymarket).
 - `PmPoint`: `time`, `chainlink` (precio BTC/USD de Chainlink, TWAP de 60 s; spot si faltan credenciales;ms | null, status | null hasta el primero), `upBid/upAsk/downBid/downAsk` (mejores precios de cada token, probabilidad 0-1) y lo que usa el motor: `binance` (spot), `basis` (Chainlink − media 60 s de Binance, suavizado), `sigma` (volatilidad, USD/√s), `flow` (-1..1) y `pModel` (P de Up según el motor).
-- `PmRecord`: `market` + `points` + lo que el servidor tenía de Binance dentro de `[start, end)`: `bars` (footprint), `cvd`, `signals`; además `trades: PmSignal[]` (señales del motor A), `pnl: PmPnl` (resultado de papel; `net`/`roi`ms | null, status | null hasta resolver), `engines` (`c`: `PmEngineRun` con `points`, `trades` y `pnl`; los markets guardados antes pueden traer `b`, `d` y `e`, motores eliminados, que se ignoran) y `complete` (el servidor tuvo datos de los 5 min; solo esos van a la base de datos).
-- El `snapshot` trae `engines: { c }` (`PmLiveRun`: `points`, `trades`) del market en curso.
+- `PmRecord`: `market` + `points` + lo que el servidor tenía de Binance dentro de `[start, end)`: `bars` (footprint), `cvd`, `signals`; además `trades: PmSignal[]` (señales del motor A), `pnl: PmPnl` (resultado de papel; `net`/`roi`ms | null, status | null hasta resolver), `engines` (`c` y `m`: `PmEngineRun` con `points`, `trades` y `pnl`; `m` además `orders: PmOrderStats` = órdenes colocadas, con ejecución, canceladas, rechazadas y cancelaciones por motivo `PmCancelReason`; los markets guardados antes pueden traer `b`, `d` y `e`, motores eliminados, que se ignoran, y no traen `m`) y `complete` (el servidor tuvo datos de los 5 min; solo esos van a la base de datos).
+- El `snapshot` trae `engines: { c, o, r }` (`PmLiveRun`: `points`, `trades`) del market en curso. `point`/`signal` llevan `engine` (`a | c | o | r`). O y R son los motores de prueba del OBI y su control ([obi-engine](../features/obi-engine.md)); el motor M (maker) se eliminó ([ADR 0024](../decisions/0024-eliminar-motor-m-y-motor-o-obi.md)) y con él el mensaje `order`.
 - `PmSignal`: `action` (`buy | sell`), `side` (`up | down`), `reason` (`entry | exit | flip | hedge`), `price` (ask al comprar, bid al vender), `fee`, `shares`, `amount` (USDC), `pSide` (P del motor de que ese lado gane), `edge` (EV por token), `tau` (s que faltaban). Ver [signal-engine](../features/signal-engine.md).
 - SS ([sol-strength](../features/sol-strength.md)), solo en fuentes con SS activado:
   - `PmRecord.strength?: PmStrengthSet` (`Record<PmStrengthVariant, PmStrengthEvent[]>`; variantes `STRENGTH_VARIANTS`: `sol` calibrada, `base` sin calibrar) y `PmRecord.ref?: PmRef`. El servidor los añade al servir el market (historial del `snapshot`, `record`, `GET /api/markets/<slug>`); no se guardan.
@@ -98,10 +108,10 @@ Todos los timestamps (`AggTrade.time`, `DepthColumn.time`, `FootprintBar.start`,
 - `upstream` = `connected` solo si están conectados el libro de tokens (market en curso) y el stream de Chainlink. Ver [polymarket-markets](../features/polymarket-markets.md).
 
 ## Canal `/ws/engines` (decisiones de los motores A y C)
-Registro de decisiones de los motores A y C (B, D y E se eliminaron, [ADR 0020](../decisions/0020-eliminar-motores-d-y-e.md)). Bajo demanda: el frontend solo lo abre con el drawer de motores abierto. Ver [engines](../features/engines.md).
-- `snapshot`: `{ thresholds: PmEngineThresholds (los de A y C), engines: PmEngineInfo[] ({id, mode: live|asOf, delayMs, thresholds}), decisions: { a|c: { slug, decisions: PmDecision[] } } }` (market en curso, antiguo → reciente).
+Registro de decisiones de los motores A, C, O y R (B, D, E y M se eliminaron, [ADR 0020](../decisions/0020-eliminar-motores-d-y-e.md)). Bajo demanda: el frontend solo lo abre con el drawer de motores abierto. Ver [engines](../features/engines.md).
+- `snapshot`: `{ thresholds: PmEngineThresholds (los de A y C), engines: PmEngineInfo[] ({id, kind: taker|maker, mode: live|asOf, delayMs, thresholds}), decisions: { a|c|m: { slug, decisions: PmDecision[] } } }` (M decide cada 200 ms pero anota una decisión por segundo)` (market en curso, antiguo → reciente).
 - `decision`: `{ engine: "a"|"c", slug, decision: PmDecision }`, una por segundo y motor. Si `slug` cambia, ese motor empezó un market nuevo y el cliente vacía su lista.
-- `PmDecision`: `time`, `tau`, precios (`chainlink`, `upBid/upAsk/downBid/downAsk`), `pModel` (solo modelo), `pMarket` (mercado), `pUp` (mezcla con que decide); por lado (`up`/`down`): `shares`, `buyEdge`/`buy`, `sellEdge`/`sell`, donde `buy`/`sell` es un `PmBlock` (`ok` = ejecuta, o el primer impedimento); `signals` emitidas ese segundo.
+- `PmDecision`: `time`, `tau`, precios (`chainlink`, `upBid/upAsk/downBid/downAsk`), `pModel` (solo modelo), `pMarket` (mercado), `pUp` (mezcla con que decide); por lado (`up`/`down`): `shares`, `buyEdge`/`buy`, `sellEdge`/`sell`, donde `buy`/`sell` es un `PmBlock` (`ok` = ejecuta, o el primer impedimento; solo M: `quoting` orden en reposo, `adverse` selección adversa, `flow` flujo en contra, `orders` tope de órdenes); `signals` emitidas ese segundo.
 
 ## Canal `/ws/latency` (latencia a Polymarket)
 El servidor mide cada `intervalMs` (15 s) la latencia al CLOB de Polymarket (nunca opera: `POST /order` lleva una orden completa firmada con ceros y Polymarket la rechaza al verificar la firma). Ver [latency](../features/latency.md).
@@ -114,19 +124,20 @@ El servidor mide cada `intervalMs` (15 s) la latencia al CLOB de Polymarket (nun
   - `POST /api/latency/maker` con `x-trading-password` y `MakerProbeRequest` `{ enabled, engine? }` → `{ state }` o `{ error, state? }` (401 contraseña incorrecta · 409 no disponible).
 - `LatencySample`: `time` (inicio de la ronda, reloj de Binance), `probes: { connect|edge|ping|book|auth|order: { ms: number | null, status: number | null, detail? (mensaje de Polymarket), error? (red) } }`, `prepMs` (preparar la orden: cuerpo + HMAC), `estimateMs` (`prepMs` + `order`, o `auth`, o `ping` si fallan; el precio sale del libro por WS).
 
-## Canal `/ws/trading` (compras reales, motor A o C)
-Compras/ventas reales que siguen al motor elegido (A o C), con el interruptor activado y solo en el market en curso. Ver [live-trading](../features/live-trading.md).
+## Canal `/ws/trading` (compras reales, motor A, C o M)
+Compras/ventas reales que siguen al motor elegido (A, C o M), con el interruptor activado y solo en el market en curso. Ver [live-trading](../features/live-trading.md).
 - `snapshot`: `{ state: LiveTradingState, trades: LiveTrade[] }`.
 - `state`: `{ state }` cuando se activa o desactiva el interruptor, cambia el market o cambia la posición.
 - `trade`: `{ trade: LiveTrade }` en cada orden enviada u omitida, y otra vez cuando llegan `matchedAt` y `confirmedAt`. El cliente hace *upsert* por `signalId`.
-- `LiveTradingState`: `enabled`, `disabledReason`, `armedSlug` (market activado o null), `engine` (`a|c|d`), `sizing` (`scaled|min`), `userStream` (estado del canal de usuario de Polymarket), `currentSlug`, `limits` (`scale`, `minUsd`, `maxUsd`, `maxMarketUsd`, `slippage`), `position` (`up`/`down`: `shares`, `costUsd`), `spentUsd`.
+- `LiveTradingState`: `enabled`, `disabledReason`, `armedSlug` (market activado o null), `engine` (`a|c|m`), `sizing` (`scaled|min`), `execution` (`taker|maker`, de A y C; M siempre maker), `openOrders` (órdenes maker reales vivas), `makerTtlMs`, `userStream` (estado del canal de usuario de Polymarket), `currentSlug`, `limits` (`scale`, `minUsd`, `maxUsd`, `maxMarketUsd`, `slippage`), `position` (`up`/`down`: `shares`, `costUsd`), `spentUsd`.
 - `LiveTrade`:
   - qué y por qué: `signalId`, `engine`, `slug`, `action`, `side`, `reason`;
   - la señal: `signalTime` y `signalPrice` (reloj de Binance), `paperAmount`; `decidedAt` (paso del motor que la generó) y `startedAt` (inicio de la ejecución, tras la cola), reloj de Binance, null si no se conocen;
   - lo pedido: `requestedUsd` (compra) o `requestedShares` (venta), `limitPrice`;
   - tiempos: `sentAt`, `respondedAt`, `latencyMs`, `signMs`, `matchedAt` (ms, reloj de Polymarket, desde el canal de usuario), `confirmedAt` (llegada del estado CONFIRMED por el canal de usuario, reloj de Binance);
-  - resultado: `status` (`matched|delayed|unmatched|rejected|error|skipped`), `filledShares`, `filledUsd`, `avgPrice`, `slippage` (+ = peor que la señal), `orderId`, `detail`.
-- `POST /api/trading/arm` con la cabecera `x-trading-password` y el cuerpo `TradingArmRequest` `{ slug, armed, engine?, sizing? }` → `{ state }` o `{ error, state? }`. Respuestas: 401 contraseña incorrecta · 409 no disponible o market que no está en curso.
+  - `orderType` (`taker|maker`; ausente = taker). En una orden **maker** `status` empieza en `resting` (en el libro), pasa a `matched` con cada ejecución (`filledShares`, `matchedAt` = llegada del evento, reloj de Binance) y termina en `unmatched` si se canceló sin ejecutarse (el motivo en `detail`), o `rejected`/`error`; la misma operación se reenvía con cada cambio (upsert por `signalId`; para M, `signalId` es el id de su orden en papel);
+  - resultado: `status` (`matched|delayed|resting|unmatched|rejected|error|skipped`), `filledShares`, `filledUsd`, `avgPrice`, `slippage` (+ = peor que la señal), `orderId`, `detail`.
+- `POST /api/trading/arm` con la cabecera `x-trading-password` y el cuerpo `TradingArmRequest` `{ slug, armed, engine?, sizing?, execution? }` → `{ state }` o `{ error, state? }`. Respuestas: 401 contraseña incorrecta · 409 no disponible o market que no está en curso.
 
 ## Canales `/ws/predict` y `/ws/predict-engines` (Predict.fun)
 Los mismos motores A y C sobre las rondas BTC Up/Down 5m de Predict.fun, por fuente (`/ws/futures/predict`…). Ver [predict-markets](../features/predict-markets.md).

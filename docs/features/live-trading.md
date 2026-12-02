@@ -1,4 +1,4 @@
-# Compras reales (motor A o C)
+# Compras reales (motor A, C o M)
 
 **Estado**: Implementada (requiere `PM_WALLET_PRIVATE_KEY` y `TRADING_PASSWORD` en el servidor).
 
@@ -7,14 +7,15 @@
 ## Reglas
 | Regla | Valor |
 |---|---|
-| Quién dispara | Las señales del motor elegido al activar: **A** (T + 0, lo antes posible) o **C** (T + 150 ms, por defecto) |
+| Quién dispara | Las señales del motor elegido al activar: **A** (T + 0, lo antes posible), **C** (T + 150 ms, por defecto). Los motores O y R ([obi-engine](obi-engine.md)) son solo de papel |
 | Cuándo | Solo con el interruptor activado, solo en el **market en curso**. Se apaga solo al cambiar de market y al reiniciar el servidor |
 | Fuente | Hay un interruptor **por fuente** (spot y futures, [futures-source](futures-source.md)), cada uno sigue a los motores de su fuente. Misma contraseña y misma cartera; el tope por market es de cada fuente, así que con las dos activadas la exposición máxima se duplica |
 | Importe de compra | **Proporcional:** paper ÷ 5 (`PM_LIVE_SCALE` 0.2), es decir, paper 5..50 → **1..10 USDC** (`PM_LIVE_MIN_USD`/`MAX_USD`). **Mínimo:** lo menos que acepta Polymarket y se puede vender después, `max(1 USDC, 5 tokens × precio de la señal)`. Se elige al activar |
 | Mínimo de Polymarket | Se sube a `max(1 USDC, 5 tokens × precio de la señal)` para poder venderlo después. Si no cabe en 10 USDC o en el tope del market, se omite |
 | Tope por market | 40 USDC en compras (`PM_LIVE_MAX_MARKET_USD`) |
 | Venta | Vende **todos** los tokens reales de ese lado (de las ejecuciones). Sin tokens reales: omitida |
-| Orden | **FAK** (llena lo que puede al instante y cancela el resto). **A y C: sin límite de precio por defecto** (`PM_LIVE_SLIPPAGE` 1): compra hasta 0.99 y vende desde 0.01; lo que acota el riesgo es el importe en USDC. Con `PM_LIVE_SLIPPAGE=0.02` vuelve el límite señal ± 2¢, redondeado al tick 0.01. |
+| Ejecución | **Taker** (por defecto en A y C) o **Maker** ([ADR 0022](../decisions/0022-motor-maker-ejecucion-maker-y-sol-congelado.md)): orden límite post-only a mejor bid + 1 tick, cancelada a los `PM_LIVE_MAKER_TTL_MS` (3 s) si no se llenó; las ventas no llenadas salen taker. Se elige al activar. Las órdenes maker en el libro nunca pasan de `PM_LIVE_MAX_ORDERS` (4), cuentan para el tope por market y se cancelan al apagar el interruptor, cambiar de market, apagar el servidor o caer el canal de usuario |
+| Orden (taker) | **FAK** (llena lo que puede al instante y cancela el resto). **A y C: sin límite de precio por defecto** (`PM_LIVE_SLIPPAGE` 1): compra hasta 0.99 y vende desde 0.01; lo que acota el riesgo es el importe en USDC. Con `PM_LIVE_SLIPPAGE=0.02` vuelve el límite señal ± 2¢, redondeado al tick 0.01. |
 | Fin del market | No se vende: Polymarket liquida los tokens ganadores (1 USDC) automáticamente |
 
 ## Flujo

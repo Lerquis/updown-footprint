@@ -5,7 +5,7 @@ import { blend, estimateSigma, flowScore, modelProbUp, normCdf, takerFee } from 
 import { SignalEngine, computePnl, replayMarket, DEFAULT_STRATEGY, type StrategyConfig } from "./strategy.js";
 import { isComplete, buildRecord, type EngineTracks } from "./tracker.js";
 /** Solo motor A (C vacio) */
-const onlyA = (points: PmPoint[]): EngineTracks => ({ a: { points, trades: [] }, c: { points: [], trades: [] } });
+const onlyA = (points: PmPoint[]): EngineTracks => ({ a: { points, trades: [] }, c: { points: [], trades: [] }, o: { points: [], trades: [] }, r: { points: [], trades: [] } });
 import { MarketStore, TRADES_LEAD_MS } from "./store.js";
 import { rebuildOrderflow } from "./rebuild.js";
 import { OrderflowEngine } from "../analysis/engine.js";

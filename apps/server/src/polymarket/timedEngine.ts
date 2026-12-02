@@ -153,6 +153,8 @@ export interface TimedEngineOptions {
   retentionMs: number;
   /** decisiones del market en curso que se conservan (para el canal engines) */
   decisionsMax: number;
+  /** flujo (-1..1) que mueve la probabilidad en el segundo T; por defecto el del footprint y el CVD (`flowScore`). O: OBI; R: siempre 0. */
+  flow?: (T: number) => number;
 }
 
 export class TimedEngine extends EventEmitter<TimedEngineEvents> {
@@ -215,7 +217,7 @@ export class TimedEngine extends EventEmitter<TimedEngineEvents> {
       binance: last && T - last.time <= 3000 ? last.price : null,
       basis: basis === null ? null : this.basisEma,
       sigma: estimateSigma(cvd),
-      flow: flowScore(T, signals, cvd, cfg.model),
+      flow: this.opts.flow ? this.opts.flow(T) : flowScore(T, signals, cvd, cfg.model),
       pModel: null,
     };
     const r = this.engine!.step(point);

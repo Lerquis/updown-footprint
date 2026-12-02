@@ -47,3 +47,4 @@ Los umbrales están en `STRENGTH_CONFIGS` (`DEFAULT_STRENGTH` y `BASE_STRENGTH`)
 ## Pendiente / ideas
 - Calibrar los umbrales con más markets.
 - Ver si un SS con BTC quieto anticipa algo (¿revierte?) antes de convertirlo en señal de compra.
+- Estudio de edge SS→BTC con latencia real, veto de SOL e impulso en Binance: [investigacion-ss](../../investigacion-ss/README.md).

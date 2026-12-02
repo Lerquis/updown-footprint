@@ -86,7 +86,7 @@ export async function createPredictVenue(d: PredictVenueDeps) {
   const strategy = serverStrategy("predict");
   const timedThresholds: PmEngineThresholds = { minEdge: strategy.minEdge, exitMargin: strategy.exitMargin, maxSpread: strategy.maxSpread, warmupS: strategy.warmupS, noEntryS: strategy.noEntryS };
   const engineInfo: PmEngineInfo[] = [
-    ...TIMED_IDS.map((id) => ({ id, mode: id === "a" ? ("live" as const) : ("asOf" as const), delayMs: config.pmEngineDelayMs[id], thresholds: timedThresholds })),
+    ...TIMED_IDS.map((id) => ({ id, kind: "taker" as const, mode: id === "a" ? ("live" as const) : ("asOf" as const), delayMs: config.pmEngineDelayMs[id], thresholds: timedThresholds })),
   ];
   const engineParams = {
     venue: "predict",
@@ -117,7 +117,8 @@ export async function createPredictVenue(d: PredictVenueDeps) {
   ) as Record<TimedId, TimedEngine>;
   // libro de los tokens de Predict (lo usan las compras reales)
   const books = new PmBooks();
-  const engineTrack = (id: PmEngineId): { slug: string | null; decisions: PmDecision[] } => ({ slug: engines3[id].slug, decisions: engines3[id].decisions.slice() });
+  // Predict solo tiene los motores A y C (no O ni R)
+  const engineTrack = (id: PmEngineId): { slug: string | null; decisions: PmDecision[] } => (id === "a" || id === "c" ? { slug: engines3[id].slug, decisions: engines3[id].decisions.slice() } : { slug: null, decisions: [] });
   console.log(`[${tag("db")}] ${d.dbPath}: ${marketStore.count()} markets guardados, ${tracker.history.length} cargados`);
 
   // ── Canales: mismos mensajes que los de Polymarket ──
@@ -130,6 +131,8 @@ export async function createPredictVenue(d: PredictVenueDeps) {
     trades: tracker.trades.slice(),
     engines: {
       c: { points: tracker.live("c").points.slice(), trades: tracker.live("c").trades.slice() },
+      o: { points: [], trades: [] },
+      r: { points: [], trades: [] },
     },
     history: tracker.history.slice(),
     historyMax: config.pmHistory,

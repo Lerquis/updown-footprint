@@ -29,13 +29,18 @@ import { createSource, sourceLabel, splitSource, type AssetMarket, type RefFeed,
 const hasClob = Boolean(config.pmClob.apiKey && config.pmClob.secret && config.pmClob.passphrase);
 const chainlink: ChainlinkClient | ChainlinkTwapClient = hasClob ? new ChainlinkTwapClient(config.pmTwapWsUrl, config.pmClob) : new ChainlinkClient(config.pmLiveWsUrl);
 console.log(`[polymarket] price feed: ${hasClob ? "Chainlink TWAP 60s (PolyBolt)" : "Chainlink spot (RTDS, sin credenciales)"}`);
-/** Chainlink ETH/USD (ADR 0018): el mismo tipo de feed que BTC, otra conexion */
+/**
+ * Chainlink ETH/USD (ADR 0018): el mismo tipo de feed que BTC, otra conexion.
+ * [SOL congelado] (ADR 0022, docs/features/eth-asset.md): el hueco "ETH" consumia SOLANA y no se crea: ni Binance, ni Chainlink, ni
+ * markets, ni bases, ni backups. Las bases ya guardadas se conservan. Para reactivarlo, quitar los "// [SOL congelado]" de este archivo.
+ */
 const ec = config.eth;
-const chainlinkEth: ChainlinkClient | ChainlinkTwapClient | null = !ec.enabled
-  ? null
-  : hasClob
-    ? new ChainlinkTwapClient(config.pmTwapWsUrl, config.pmClob, ec.chainlinkTwapSymbol, 60, "eth:chainlink-twap")
-    : new ChainlinkClient(config.pmLiveWsUrl, ec.chainlinkSymbol, "eth:chainlink");
+const chainlinkEth = null as ChainlinkClient | ChainlinkTwapClient | null;
+// [SOL congelado] const chainlinkEth: ChainlinkClient | ChainlinkTwapClient | null = !ec.enabled
+// [SOL congelado]   ? null
+// [SOL congelado]   : hasClob
+// [SOL congelado]     ? new ChainlinkTwapClient(config.pmTwapWsUrl, config.pmClob, ec.chainlinkTwapSymbol, 60, "eth:chainlink-twap")
+// [SOL congelado]     : new ChainlinkClient(config.pmLiveWsUrl, ec.chainlinkSymbol, "eth:chainlink");
 
 // Latencia hacia el CLOB de Polymarket cada 15 s (solo lectura: nunca opera). Libro del token Up del market en curso (el de spot).
 let latencyToken: () => string | null = () => null;
@@ -152,29 +157,32 @@ const ethMarket: AssetMarket = {
   imbalanceMinVol: ec.imbalanceMinVol,
   strength: ec.strength,
 };
-const ethSpot = ethShared
-  ? await createSource(
-      {
-        id: "spot",
-        asset: "eth",
-        market: ethMarket,
-        tradesWsUrl: config.binanceWsUrl,
-        depthWsUrl: config.binanceWsUrl,
-        restUrl: config.binanceRestUrl,
-        depthMode: "spot",
-        depthSnapshotLimit: config.depthSnapshotLimit,
-        backfillPageDelayMs: 60,
-        dbPath: ec.dbPath,
-        legacyDbPath: null,
-        backup: backupFor(ec.backupPrefix),
-        // SS: BTC de la misma fuente como referencia
-        reference: spot.refFeed,
-      },
-      ethShared,
-    )
-  : null;
-const ethFutures = ethShared && fc.enabled ? await futuresOf("eth", ethMarket, ec.futuresDbPath, ec.futuresBackupPrefix, ethShared, futures?.refFeed) : null;
-if (!ethSpot) console.log("[eth] desactivado (ETH_ENABLED=false)");
+const ethSpot = null as Source | null;
+const ethFutures = null as Source | null;
+// [SOL congelado] const ethSpot = ethShared
+// [SOL congelado]   ? await createSource(
+// [SOL congelado]       {
+// [SOL congelado]         id: "spot",
+// [SOL congelado]         asset: "eth",
+// [SOL congelado]         market: ethMarket,
+// [SOL congelado]         tradesWsUrl: config.binanceWsUrl,
+// [SOL congelado]         depthWsUrl: config.binanceWsUrl,
+// [SOL congelado]         restUrl: config.binanceRestUrl,
+// [SOL congelado]         depthMode: "spot",
+// [SOL congelado]         depthSnapshotLimit: config.depthSnapshotLimit,
+// [SOL congelado]         backfillPageDelayMs: 60,
+// [SOL congelado]         dbPath: ec.dbPath,
+// [SOL congelado]         legacyDbPath: null,
+// [SOL congelado]         backup: backupFor(ec.backupPrefix),
+// [SOL congelado]         // SS: BTC de la misma fuente como referencia
+// [SOL congelado]         reference: spot.refFeed,
+// [SOL congelado]       },
+// [SOL congelado]       ethShared,
+// [SOL congelado]     )
+// [SOL congelado]   : null;
+// [SOL congelado] const ethFutures = ethShared && fc.enabled ? await futuresOf("eth", ethMarket, ec.futuresDbPath, ec.futuresBackupPrefix, ethShared, futures?.refFeed) : null;
+void [ethShared, ethMarket];
+console.log("[eth] congelado: el hueco ETH (Solana) no se crea ni guarda datos (ADR 0022)");
 
 /** Todas las fuentes por clave `sourceLabel` ("" = BTC spot, "futures", "eth", "eth-futures") */
 const sources = new Map<string, Source>(

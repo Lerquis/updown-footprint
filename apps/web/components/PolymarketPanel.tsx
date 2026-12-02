@@ -2,12 +2,14 @@
 
 import { ASSET_INFO, SOURCE_LABEL, useAsset, useSource } from "@/lib/source";
 import { useEffect, useMemo, useState } from "react";
-import { STRENGTH_VARIANTS, type PmEngineId, type PmMarketRow, type PmPnl, type PmRecord, type PmSignal, type PmStrengthSet } from "@updown/protocol";
+import { OBI_METRICS, STRENGTH_VARIANTS, type ObiMetric, type PmEngineId, type PmMarketRow, type PmPnl, type PmRecord, type PmSignal, type PmStrengthSet } from "@updown/protocol";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { exchangeClock } from "@/lib/exchangeClock";
 import { fmtClockHM, fmtDayShort } from "@/lib/flow";
+import { OBI_LABEL, OBI_STATS } from "@/lib/obiLabels";
+import { useObiWindow, type ObiView } from "@/lib/useObi";
 import type { OrderflowView } from "@/lib/useOrderflow";
 import { useFetchRecord, useMarketRows } from "@/lib/useMarketRows";
 import { sliceFlow, type PolymarketView } from "@/lib/usePolymarket";
@@ -19,7 +21,8 @@ import { EnginesDrawer } from "./EnginesDrawer";
 import { LiveTradingCard } from "./LiveTradingCard";
 import { LiveBadge } from "./LiveBadge";
 import { Panel } from "./Panel";
-import { PolymarketChart, type EngineSeries } from "./PolymarketChart";
+import { Segmented } from "./Segmented";
+import { OBI_LEAD_MS, PolymarketChart, type EngineSeries } from "./PolymarketChart";
 
 const LIVE = "live";
 const PAGE_SIZE = 50;
@@ -161,12 +164,15 @@ function StrengthList({ strength, start, refLabel }: { strength: PmStrengthSet; 
  * Market Up/Down del activo en vivo + revisión de los markets anteriores junto al flujo de Binance. El mismo panel sirve a Polymarket y a
  * Predict.fun (`venue`): mismos motores y misma gráfica; Predict no tiene compras reales.
  */
-export function PolymarketPanel({ pm, flow, venue = "polymarket" }: { pm: PolymarketView; flow: OrderflowView; venue?: Venue }) {
+export function PolymarketPanel({ pm, flow, obi, venue = "polymarket" }: { pm: PolymarketView; flow: OrderflowView; obi?: ObiView; venue?: Venue }) {
   const v = VENUES[venue];
   const [selected, setSelected] = useState<string>(LIVE);
   const [fetched, setFetched] = useState<PmRecord | null>(null);
   const [fetching, setFetching] = useState(false);
   const [page, setPage] = useState(0);
+  // OBI bajo el precio de los tokens (solo se ve; docs/features/obi.md)
+  const [obiMetric, setObiMetric] = useState<ObiMetric>("top5");
+  const [obiStat, setObiStat] = useState<"last" | "mean">("last");
   const fetchRecord = useFetchRecord(v.api);
   // Decisiones de los motores: el canal solo se abre con el drawer abierto
   const [enginesOpen, setEnginesOpen] = useState(false);
@@ -201,14 +207,14 @@ export function PolymarketPanel({ pm, flow, venue = "polymarket" }: { pm: Polyma
   const view: PmRecord | null = useMemo(() => {
     if (!isLive) return picked ?? null;
     if (!pm.current) return null;
-    const run = (e: { points: PmRecord["points"]; trades: PmSignal[] }) => ({ ...e, pnl: EMPTY_PNL });
+    const run = (e: { points: PmRecord["points"]; trades: PmSignal[] }) => ({ points: e.points, trades: e.trades, pnl: EMPTY_PNL });
     return {
       market: pm.current,
       points: pm.points,
       ...sliceFlow(pm.current, flow),
       trades: pm.trades,
       pnl: EMPTY_PNL,
-      engines: { c: run(pm.engines.c) },
+      engines: { c: run(pm.engines.c), o: run(pm.engines.o), r: run(pm.engines.r) },
       complete: true,
       ...(pm.strength ? { strength: pm.strength } : {}),
       ...(pm.reference ? { ref: pm.reference } : {}),
@@ -221,6 +227,8 @@ export function PolymarketPanel({ pm, flow, venue = "polymarket" }: { pm: Polyma
     const src: Record<PmEngineId, { points: PmRecord["points"]; trades: PmSignal[] } | undefined> = {
       a: { points: view.points, trades: view.trades },
       c: view.engines?.c,
+      o: view.engines?.o,
+      r: view.engines?.r,
     };
     const slug = view.market.slug;
     // cada mercado tiene su canal de compras reales (los slugs de Predict y Polymarket coinciden, pero no se mezclan)
@@ -264,6 +272,8 @@ export function PolymarketPanel({ pm, flow, venue = "polymarket" }: { pm: Polyma
   const chartSeries = useMemo(() => (charts ? series.filter((e) => charts.includes(e.id)) : series), [series, charts]);
 
   const m = view?.market ?? null;
+  // desde 60 s antes del inicio: el OBI no se corta al abrir el market (se guarda continuo)
+  const obiSamples = useObiWindow(m ? m.start - OBI_LEAD_MS : null, m?.end ?? null, isLive, obi?.samples ?? []);
   const last = view?.points[view.points.length - 1];
   // activos baratos (SOL): mas decimales en los precios
   const pxDec = (last?.chainlink ?? m?.priceToBeat ?? 1e4) < 1000 ? 3 : 2;
@@ -378,8 +388,22 @@ export function PolymarketPanel({ pm, flow, venue = "polymarket" }: { pm: Polyma
                 chainTitle={v.chainTitle}
                 strength={view.strength}
                 reference={view.ref}
+                obi={obi ? { samples: obiSamples, metric: OBI_METRICS.indexOf(obiMetric), stat: obiStat, label: OBI_LABEL[obiMetric].label } : null}
               />
             </div>
+            {obi && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <span className="text-[11px] font-semibold text-muted-foreground">Desequilibrio del libro (bajo el precio de los tokens)</span>
+                <Segmented
+                  label="Métrica del desequilibrio"
+                  size="xs"
+                  value={obiMetric}
+                  onChange={setObiMetric}
+                  options={OBI_METRICS.map((k) => ({ value: k, label: OBI_LABEL[k].label, title: OBI_LABEL[k].title }))}
+                />
+                <Segmented label="Valor por segundo" size="xs" value={obiStat} onChange={setObiStat} options={OBI_STATS} />
+              </div>
+            )}
             {view.strength && <StrengthList strength={view.strength} start={m.start} refLabel={view.ref?.label ?? null} />}
             {!isLive && (
               <p className="text-[11px] text-muted-foreground">
