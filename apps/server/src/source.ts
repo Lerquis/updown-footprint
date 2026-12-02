@@ -300,7 +300,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
   const books = new PmBooks();
   /** Registro de decisiones de un motor */
   const engineTrack = (id: PmEngineId): { slug: string | null; decisions: PmDecision[] } => ({ slug: engines3[id].slug, decisions: engines3[id].decisions.slice() });
-  console.log(`[${tag("polymarket")}] db ${opts.dbPath}: ${marketStore.count()} markets completos guardados, ${marketStore.counts().trades} aggTrades, ${tracker.history.length} cargados`);
+  console.log(`[${tag("polymarket")}] db ${opts.dbPath}: ${marketStore.count()} markets completos guardados, ~${marketStore.approxTrades()} aggTrades, ${tracker.history.length} cargados`);
 
   // Los mismos motores sobre las rondas de Predict.fun (precio puntual, sin TWAP), con el flujo de esta fuente
   let ready = false;

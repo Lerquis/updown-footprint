@@ -68,3 +68,12 @@ test("presion: el backup incremental la lleva y un estado viejo (sin `pressure`)
     }
   }
 });
+
+test("approxTrades: cuenta por los extremos de los ids (0 si no hay trades) sin recorrer la tabla", () => {
+  const store = new MarketStore(":memory:");
+  assert.equal(store.approxTrades(), 0);
+  for (const id of [100, 101, 102, 103, 104]) store.addTrade({ id, symbol: "BTCUSDT", price: 60000, quantity: 0.1, time: 1000 + id, isBuyerMaker: false });
+  assert.equal(store.approxTrades(), 5);
+  assert.equal(store.approxTrades(), store.counts().trades); // con ids correlativos coincide con el conteo exacto
+  store.close();
+});

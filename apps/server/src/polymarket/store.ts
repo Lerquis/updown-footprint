@@ -289,6 +289,17 @@ export class MarketStore {
     return { count: r.n, first: r.t0, last: r.t1, ok: contiguous && r.t0 <= from + EDGE_TOL_MS && r.t1 >= to - EDGE_TOL_MS };
   }
 
+  /**
+   * aggTrades guardados, aproximado y barato: los ids de Binance son correlativos, asi que `max - min + 1` solo mira los dos extremos de la
+   * tabla (cada MAX/MIN va en su propia subconsulta: juntos en una sola SQLite recorre todo). NO usar `counts()` al arrancar: recorre las tablas enteras (cientos de MB que acaban en la cache de archivos, que Railway factura).
+   */
+  approxTrades(): number {
+    this.flush();
+    const r = this.db.prepare("SELECT (SELECT MAX(id) FROM agg_trades) - (SELECT MIN(id) FROM agg_trades) + 1 AS n").get() as { n: number | null };
+    return r.n ?? 0;
+  }
+
+  /** Cuenta filas de las tres tablas grandes: recorre todas (COUNT(*)); solo para diagnostico, nunca en el arranque ni en una ruta periodica. */
   counts(): { markets: number; trades: number; depth: number } {
     this.flush();
     const n = (sql: string) => (this.db.prepare(sql).get() as { n: number }).n;
