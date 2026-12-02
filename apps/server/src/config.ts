@@ -267,7 +267,7 @@ export const config = {
     a: num(process.env.PM_ENGINE_A_DELAY_MS, 0),
     c: num(process.env.PM_ENGINE_C_DELAY_MS, 150),
     o: num(process.env.PM_ENGINE_O_DELAY_MS, 150),
-    r: num(process.env.PM_ENGINE_R_DELAY_MS, 150),
+    r: num(process.env.PM_ENGINE_R_DELAY_MS, 0),
   },
   /**
    * Motor O (OBI, docs/features/obi-engine.md, ADR 0024): como el OBI se convierte en el "flujo" que mueve la probabilidad.

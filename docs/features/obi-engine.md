@@ -1,6 +1,6 @@
 # Motor O (prueba del OBI) y su control R
 
-**Estado**: implementada (1 dic 2026), **solo papel**: nunca compra con dinero real ni entra en el check maker. Decisión: [ADR 0024](../decisions/0024-eliminar-motor-m-y-motor-o-obi.md).
+**Estado**: implementada (1 dic 2026), **papel por defecto**: puede comprar con dinero real solo si se elige en el interruptor de [live-trading](live-trading.md) (para medir el delay); no entra en el check maker. Decisión: [ADR 0024](../decisions/0024-eliminar-motor-m-y-motor-o-obi.md).
 
 **Objetivo**: medir si el desequilibrio del libro ([obi.md](obi.md)) aporta algo a la probabilidad de Up **sin que el motor dependa solo del OBI**. Por eso hay dos motores idénticos salvo en una cosa:
 
@@ -12,7 +12,7 @@
 **Lo que aporta el OBI es la diferencia O − R** en los mismos markets, con los mismos datos y el mismo instante de decisión. Comparar O solo contra A o C no sirve: ellos usan el flujo del footprint y el CVD, no distancia y tiempo a secas.
 
 ## Cómo funciona
-- Son motores cronometrados como C (`TimedEngine`, modo `asOf`, segundo de Binance + 150 ms): mismos datos «a fecha», misma estrategia (`serverStrategy`: EV por token, Kelly, comisión, margen de salida, calentamiento…), misma ejecución en papel al precio de la señal. Nada de eso cambia.
+- Son motores cronometrados como C (`TimedEngine`, modo `asOf`, segundo de Binance + 150 ms; **R a + 0 ms**, `PM_ENGINE_R_DELAY_MS`): mismos datos «a fecha», misma estrategia (`serverStrategy`: EV por token, Kelly, comisión, margen de salida, calentamiento…), misma ejecución en papel al precio de la señal. Nada de eso cambia.
 - La probabilidad ya depende de la distancia y del tiempo (modelo de [signal-engine](signal-engine.md)). El modelo tiene una entrada de «flujo» entre −1 y +1 que empuja la media un poco, y cuanto más tiempo queda, más espacio tiene para empujar. **A y C la llenan con el footprint y el CVD; O la llena con el OBI; R la deja en 0.**
 - Cómo se convierte el OBI en esa entrada: se promedia el OBI (métrica `top5`, valor `mean` de cada segundo) de los **últimos 5 segundos completos** anteriores a la decisión, y se escala para que un OBI de **±0,5 valga el máximo (±1)**; más allá se corta. Sin muestras vale 0 y O queda igual que R. Todo es configurable (`PM_O_METRIC`, `PM_O_WINDOW_S`, `PM_O_FULL`) y sale solo de lo que se guarda (`obi_samples`): se puede reproducir un market.
 - **Ganancia propia (`PM_O_GAIN`, por defecto 1):** el `flowGain` de A y C (0,3) está calibrado para el footprint; con el OBI movía la probabilidad 1–2 puntos y O era indistinguible de R. O usa su propia ganancia, unas tres veces mayor (con OBI +0,4 y 90 s por delante, ~15–20 puntos antes de mezclar con el mercado). Es un valor de prueba, no calibrado: subirlo o bajarlo cambia cuánto se nota el OBI.

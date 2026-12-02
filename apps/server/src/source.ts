@@ -513,10 +513,10 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
   for (const id of timedIds) {
     engines3[id].on("step", (st) => {
       tracker.addStep(id, st.slug, st.point, st.signals);
-      // las compras reales y el check maker solo siguen a A y C; O y R son de papel
-      if (st.signals.length && (id === "a" || id === "c")) {
+      // las compras reales siguen a A, C u O (la que elija el usuario); el check maker solo a A y C; R es de papel
+      if (st.signals.length && id !== "r") {
         liveTrader.onSignals(id, st.signals, tracker.current, clock.now());
-        makerProbe.onSignals(id, st.signals, tracker.current);
+        if (id !== "o") makerProbe.onSignals(id, st.signals, tracker.current);
       }
       engines.broadcast({ type: "decision", engine: id, slug: st.slug, decision: st.decision });
     });

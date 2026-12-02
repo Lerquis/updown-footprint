@@ -19,7 +19,7 @@
 | Fin del market | No se vende: Polymarket liquida los tokens ganadores (1 USDC) automáticamente |
 
 ## Flujo
-1. El motor elegido emite `PmSignal`: A y C en su paso (`engines3[id].on("step")`) → `liveTrader.onSignals`.
+1. El motor elegido (A, C u O) emite `PmSignal`: en su paso (`engines3[id].on("step")`) → `liveTrader.onSignals`.
 2. `LiveTrader` (`apps/server/src/polymarket/liveTrader.ts`) pone las órdenes en cola, en serie y en orden. Calcula el límite (`limitPriceFor`) y el importe (`realBuyUsd`).
 3. **Firma local** con `OrderBuilder` de `@polymarket/clob-client-v2` (EIP-712, `signatureType` 1 POLY_PROXY, maker = proxy wallet). Sin llamadas de red, ~5 ms.
 4. **Envío** por su propia conexión HTTP/2 caliente (`ClobH2`) con cabeceras L2 ([ADR 0012](../decisions/0012-conexion-http2-caliente-al-clob.md)).
@@ -80,3 +80,6 @@ Primeras 4 compras con límite ±2¢: todas `rejected` con "no orders found to m
 - Guardar las operaciones reales en la base (ahora viven en memoria; se pierden al reiniciar).
 - Tras `delayed`, seguir la orden hasta que case (no pasa en BTC 5m: `seconds_delay` 0).
 - Leer el saldo real antes de comprar (`not enough balance` hoy se registra como rechazada).
+
+## Motor O con dinero real (medir el delay)
+Se puede elegir **Motor O** (OBI + distancia + tiempo, decide a T + 150 ms como C) en el selector de compras reales. Sirve para comprobar si el retraso entre decisión y ejecución daña también a un motor distinto de A y C. R (control) sigue siendo solo papel; el check maker sigue siendo solo de A y C. Ojo: O está sin calibrar ([obi-engine](obi-engine.md)), así que su resultado en real mide sobre todo el delay, no su rentabilidad.

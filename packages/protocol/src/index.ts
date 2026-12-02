@@ -1073,8 +1073,8 @@ export type LatencyServerMessage =
  * en curso (se desactiva solo al terminar el market). Importe proporcional (paper / 5, 1..10 USDC) o el minimo posible; orden FAK.
  * Esta informacion de momento NO se guarda en la base: vive en memoria del servidor.
  */
-/** motor cuyas senales se ejecutan: A (T + 0, lo antes posible) o C (T + 150 ms) */
-export type LiveEngine = "a" | "c";
+/** motor cuyas senales se ejecutan: A (T + 0, lo antes posible), C (T + 150 ms) u O (T + 150 ms, con el OBI; sirve para medir el retraso) */
+export type LiveEngine = "a" | "c" | "o";
 /**
  * Como se ejecutan las senales de A y C: taker (FAK al momento) o maker (limite post-only al mejor bid + 1 tick, cancelada a los
  * `makerTtlMs` si no se lleno; las ventas no llenadas terminan como taker).

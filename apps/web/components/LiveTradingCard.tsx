@@ -29,7 +29,7 @@ const STATUS: Record<LiveTrade["status"], { label: string; cls: string }> = {
 };
 
 /**
- * Interruptor de compras reales (motor A o C, solo el market en curso; se apaga solo al terminar) y registro de lo ejecutado:
+ * Interruptor de compras reales (motor A, C u O, solo el market en curso; se apaga solo al terminar) y registro de lo ejecutado:
  * señal vs. ejecución (precio y tiempo). Datos en memoria del servidor, no se guardan.
  */
 export function LiveTradingCard({ tr, slug, venue = "polymarket" }: { tr: TradingView; slug: string; venue?: Venue }) {
@@ -103,6 +103,9 @@ export function LiveTradingCard({ tr, slug, venue = "polymarket" }: { tr: Tradin
           </ToggleGroupItem>
           <ToggleGroupItem value="c" title="Motor C: decide 150 ms después del segundo">
             Motor C
+          </ToggleGroupItem>
+          <ToggleGroupItem value="o" title="Motor O: distancia + tiempo + OBI, decide 150 ms después del segundo (para medir el delay)">
+            Motor O
           </ToggleGroupItem>
         </ToggleGroup>
         {venue === "polymarket" && (

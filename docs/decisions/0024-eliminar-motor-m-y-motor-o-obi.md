@@ -9,7 +9,7 @@
 ## Decisión
 1. **Se elimina el motor M**: `makerEngine`, `paperMaker`, `makerRunner`, la copia real (`onMakerAction`), `PM_M_*`, el id `m`, `PmOrder`/`PmCancelReason`/`PmOrderStats`, el mensaje `order`, el selector «Motor M» y el dibujo de órdenes. **Se conserva** la ejecución maker de A y C (`RealBook`, `PM_LIVE_MAKER_TTL_MS`, `PM_LIVE_MAX_ORDERS`) y el check maker, que no son M.
 2. **Se borra lo que M dejó guardado**: al abrir cada base, una sola vez (`PRAGMA user_version = 1`), se quita `engines.m` del JSON de cada market, se ponen a NULL sus columnas `m_*` y se retira la configuración del maker de `params`. Las columnas `m_*` quedan vacías (como `b_*`, `d_*` y `e_*` de otros motores eliminados). El archivo no se encoge hasta un `VACUUM`; las copias de seguridad anteriores en R2 conservan los datos hasta que caduquen por retención.
-3. **Dos motores nuevos, solo de papel** ([obi-engine.md](../features/obi-engine.md)): **O** (distancia + tiempo + OBI) y **R** (control: lo mismo con el OBI en cero). Misma tubería que C (`TimedEngine`, «a fecha», +150 ms); lo único que cambia es la función que da el «flujo» (`TimedEngineOptions.flow`): O usa `obiScore`, R devuelve 0. Ids `o` y `r`.
+3. **Dos motores nuevos, solo de papel** ([obi-engine.md](../features/obi-engine.md)): **O** (distancia + tiempo + OBI) y **R** (control: lo mismo con el OBI en cero). Misma tubería que C (`TimedEngine`, «a fecha», +150 ms; R a +0 ms por decisión del usuario); lo único que cambia es la función que da el «flujo» (`TimedEngineOptions.flow`): O usa `obiScore`, R devuelve 0. Ids `o` y `r`.
 
 ## Alternativas descartadas
 - **Un solo motor O sin control:** no se sabría qué parte del resultado es del OBI y cuál de «distancia y tiempo».

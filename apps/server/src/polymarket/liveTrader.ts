@@ -359,7 +359,7 @@ export class LiveTrader extends EventEmitter<LiveTraderEvents> {
 
   /** Activa/desactiva para el market en curso (con el motor y el modo de importe elegidos). Devuelve un error legible o null. */
   setArmed(slug: string, armed: boolean, opts: { engine?: LiveEngine; sizing?: LiveSizing; execution?: LiveExecution } = {}): string | null {
-    if (opts.engine === "a" || opts.engine === "c") this.engine = opts.engine;
+    if (opts.engine === "a" || opts.engine === "c" || opts.engine === "o") this.engine = opts.engine;
     if (opts.sizing === "scaled" || opts.sizing === "min") this.sizing = opts.sizing;
     if (opts.execution === "taker" || opts.execution === "maker") this.execution = opts.execution;
     if (!armed) {
