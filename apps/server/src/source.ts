@@ -63,6 +63,7 @@ import type { LatencyMonitor } from "./polymarket/latency.js";
 import { LiveTrader } from "./polymarket/liveTrader.js";
 import { MakerProbe } from "./polymarket/makerProbe.js";
 import { perf } from "./perf.js";
+import { sendJson } from "./httpJson.js";
 import { detectStrengthSet, tokenMid, withRefMove } from "./polymarket/strength.js";
 // [PREDICT desactivado] import type { PredictMarketApi } from "./predict/api.js";
 // [PREDICT desactivado] import { createPredictVenue, type PredictVenue } from "./predict/venue.js";
@@ -726,8 +727,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
         const to = num("to") ?? (obiHistory.snapshot().at(-1)?.time ?? 0) + 1000;
         const from = Math.max(num("from") ?? to - 3600_000, to - 6 * 3600_000);
         const body: ObiHistoryResponse = { symbol: SYMBOL, metrics: OBI_METRICS, samples: marketStore.obiBetween(from, to) };
-        res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": config.allowedOrigin || "*" });
-        res.end(JSON.stringify(body));
+        sendJson(req, res, 200, body, { "access-control-allow-origin": config.allowedOrigin || "*" });
         return true;
       }
       if (path === "/api/pressure" && req.method === "GET") {
@@ -737,8 +737,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
         const to = num("to") ?? (pressureHistory.snapshot().at(-1)?.time ?? 0) + 1000;
         const from = Math.max(num("from") ?? to - 3600_000, to - 6 * 3600_000);
         const body: PressureHistoryResponse = { symbol: SYMBOL, liquidations: liqClient !== null, samples: marketStore.pressureBetween(from, to) };
-        res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": config.allowedOrigin || "*" });
-        res.end(JSON.stringify(body));
+        sendJson(req, res, 200, body, { "access-control-allow-origin": config.allowedOrigin || "*" });
         return true;
       }
       if (path === "/api/markets" && req.method === "GET") {
@@ -749,8 +748,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
           total: marketStore.count(),
           markets: marketStore.list({ from: num("from"), to: num("to"), limit: num("limit"), order: q.get("order") === "asc" ? "asc" : "desc" }),
         };
-        res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": config.allowedOrigin || "*" });
-        res.end(JSON.stringify(body));
+        sendJson(req, res, 200, body, { "access-control-allow-origin": config.allowedOrigin || "*" });
         return true;
       }
       const one = /^\/api\/markets\/([\w-]+)$/.exec(path);
@@ -761,8 +759,7 @@ export async function createSource(opts: SourceOptions, shared: SharedDeps) {
           res.writeHead(404, { "access-control-allow-origin": config.allowedOrigin || "*" }).end();
           return true;
         }
-        res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": config.allowedOrigin || "*" });
-        res.end(JSON.stringify(withStrength(rec)));
+        sendJson(req, res, 200, withStrength(rec), { "access-control-allow-origin": config.allowedOrigin || "*" });
         return true;
       }
       return false;

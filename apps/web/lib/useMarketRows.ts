@@ -14,8 +14,11 @@ export interface MarketRows {
 
 /**
  * Tabla de markets desde la API del servidor (`GET /api/markets`), no desde la memoria del canal WS:
- * trae todos los markets guardados. Se vuelve a pedir cuando cambia `refreshKey` (p. ej. al cerrar un market) y cada minuto.
+ * trae todos los markets guardados. Se vuelve a pedir cuando cambia `refreshKey` (al cerrar un market) y, como red de seguridad, cada
+ * `FALLBACK_REFRESH_MS` (la lista pesa cientos de KB y crece con cada market: pedirla cada minuto era la mayor parte del egress de Railway).
  */
+const FALLBACK_REFRESH_MS = 10 * 60_000;
+
 export function useMarketRows(refreshKey: string | number, base = "/api/markets"): MarketRows {
   const [state, setState] = useState<MarketRows>({ rows: [], total: 0, loading: true, error: null });
   const apiUrl = useApiUrl();
@@ -33,7 +36,7 @@ export function useMarketRows(refreshKey: string | number, base = "/api/markets"
       }
     };
     void load();
-    const id = setInterval(load, 60_000);
+    const id = setInterval(load, FALLBACK_REFRESH_MS);
     return () => {
       cancelled = true;
       clearInterval(id);

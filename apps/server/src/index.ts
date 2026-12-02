@@ -1,3 +1,4 @@
+import { sendJson } from "./httpJson.js";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 import { sourcePath, type CompareMarketRow, type CompareResponse, type MarketAsset, type MarketSource } from "@updown/protocol";
@@ -245,8 +246,7 @@ function handleHttp(req: import("node:http").IncomingMessage, res: import("node:
   if (url.pathname === "/api/compare" && req.method === "GET") {
     const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 96));
     const asset: MarketAsset = url.searchParams.get("asset") === "eth" ? "eth" : "btc";
-    res.writeHead(200, { ...cors, "content-type": "application/json" });
-    res.end(JSON.stringify(compare(asset, limit)));
+    sendJson(req, res, 200, compare(asset, limit), cors);
     return;
   }
   if (url.pathname === "/api/replays" && req.method === "GET") {

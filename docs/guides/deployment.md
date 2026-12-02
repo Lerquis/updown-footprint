@@ -81,6 +81,13 @@ Para no empezar de cero, se sube la base local al bucket y Railway la descarga a
 - **ETH** ([ADR 0018](../decisions/0018-eth-como-segundo-activo.md)): bases `/data/polymarket-eth-v2.db` y `/data/polymarket-eth-futures-v2.db` en el mismo volumen, backups en `updown-eth/v2/` y `updown-eth-futures/v2/`, misma restauración. `/health` → `eth.spot.db` y `eth.futures.db`. Son dos bases más: vigilar el volumen y el espacio temporal de los backups finales (van todos a la vez). `ETH_ENABLED=false` lo apaga.
 - **Desastre** (volumen borrado): crear volumen nuevo en `/data` con `PM_DB_RESTORE=true` → arranca desde la última copia.
 
+## Costos (Railway)
+Medido el 2 dic 2026 sobre ~1 semana ($5,48): memoria $2,96, **egress $2,12 (42 GB)**, CPU $0,36, volumen $0,04. Lo que importa saber:
+- **Egress = bytes que salen de Railway**: los WebSockets a los navegadores, las respuestas HTTP y las subidas a R2. Lo que entra (Binance, Polymarket) es gratis, así que la sonda de latencia (peticiones de ~1 KB cada 15 s) cuesta céntimos.
+- **El mayor consumo era la lista de markets** (`GET /api/markets`, ~0,8 MB sin comprimir y creciendo ~160 KB al día) que cada pestaña pedía cada 60 s (~1,4 GB/día por pestaña). Arreglado el 2 dic: las respuestas JSON van con gzip (`httpJson.ts`, ~10× menos) y el frontend la pide al cerrar cada market y como respaldo cada 10 min (`useMarketRows`). Vigilar que no vuelva: cualquier consulta periódica del frontend debe ser pequeña o paginada.
+- Un WebSocket de una pestaña de futures ronda 0,4 GB/día (con `perMessageDeflate`, solo mensajes > 1 KB), más ~1,4 MB de historial de Polymarket al abrir.
+- **Memoria**: de los ~2,2 GB del contenedor solo ~220 MB son del proceso; el resto es caché de archivos de las bases (~1 GB cada una), que el backup completo lee entero. Subir `BACKUP_FULL_H` (p. ej. 72) calienta menos esa caché; ver `/health` → `resources.container.file`. Podar tablas viejas de la base de Railway (trades, libro, OBI, presión) reduciría más, pero es un borrado: solo con copia local verificada.
+
 ## Variables de backup
 | Variable | Defecto | Qué hace |
 |---|---|---|
